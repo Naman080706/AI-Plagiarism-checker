@@ -102,3 +102,112 @@ def load_writer(device=DEVICE):
     return AutoTokenizer.from_pretrained(name, revision=revision, padding_side="left"), model
 
 
+@lru_cache
+def writer(trained=TRAINED):
+    tokenizer, model = load_writer()
+    if trained and (trained / "adapter_config.json").exists():
+        model = PeftModel.from_pretrained(model, trained)
+        for name, weight in model.named_parameters():
+            if "lora_" in name:  # saved in 32 bits, which doubles the memory that writing needs
+                weight.data = weight.data.to(HALF)
+    return tokenizer, model.eval()
+
+
+def write(text, n=REWRITES):
+    return write_batch([text], n)[0]
+
+
+@torch.inference_mode()
+def write_batch(texts, n=REWRITES, trained=TRAINED):
+    """n rewrites of each text. Writing several texts at once is faster but needs more GPU memory."""
+    tokenizer, model = writer(trained)
+    enc = tokenizer.apply_chat_template([[{"role": "user", "content": PROMPT + t}] for t in texts], padding=True,
+                                        add_generation_prompt=True, return_tensors="pt", return_dict=True).to(model.device)
+    size = enc["input_ids"].shape[1]
+    try:
+        out = model.generate(**enc, do_sample=True, temperature=1.0, top_p=0.9, top_k=0, num_return_sequences=n,
+                             max_new_tokens=int(size * 1.3))
+    except torch.OutOfMemoryError:
+        if len(texts) == 1:
+            raise
+        out = None
+    if out is None:  # outside the except block, which keeps the memory of the failed try alive
+        torch.cuda.empty_cache()
+        half = len(texts) // 2
+        return write_batch(texts[:half], n, trained) + write_batch(texts[half:], n, trained)
+    new = [t.strip() for t in tokenizer.batch_decode(out[:, size:], skip_special_tokens=True)]
+    return [new[i:i + n] for i in range(0, len(new), n)]
+
+
+def passing(original, rewrites):
+    """The different rewrites that keep the facts and the meaning."""
+    fine = [r for r in dict.fromkeys(rewrites) if r and same_facts(original, r)]
+    return [r for r, s in zip(fine, meaning(original, fine)) if same_meaning(s)] if fine else []
+
+
+def choose(original, rewrites, detector):
+    """The passing rewrite the detector finds most human, or None. Also returns how many passed."""
+    passed = passing(original, rewrites)
+    if not passed:
+        return None, 0
+    scores = [sum(p) / len(p) for p in detector.scores(passed)]
+    return passed[scores.index(min(scores))], len(passed)
+
+
+def pieces(paragraphs):
+    """Group paragraphs into pieces of similar size, at most MAX_WORDS each: lists of (paragraph number, text)."""
+    units = []
+    for i, p in enumerate(paragraphs):
+        part = []
+        for sentence in [p[a:b] for a, b in sentences(p)] if len(p.split()) > MAX_WORDS else [p]:
+            if part and len(" ".join([*part, sentence]).split()) > MAX_WORDS / 2:
+                units.append((i, " ".join(part)))
+                part = []
+            part.append(sentence)
+        units.append((i, " ".join(part)))
+    total = sum(len(u.split()) for _, u in units)
+    goal = total / math.ceil(total / MAX_WORDS)
+    out, size = [[]], 0
+    for i, u in units:
+        n = len(u.split())
+        if out[-1] and (size >= goal or size + n > MAX_WORDS):
+            out.append([])
+            size = 0
+        out[-1].append((i, u))
+        size += n
+    return out
+
+
+def stays(text):
+    """Headings, captions, single names and sentences too long to rewrite in one go."""
+    return not MIN_BODY <= len(text.split()) <= MAX_WORDS or not END.search(text)
+
+
+def restore(texts, fixed, rewrite):
+    """The rewrite with fixed paragraphs put back, or None when its paragraphs do not line up."""
+    new = [line.strip() for line in rewrite.split("\n") if line.strip()]
+    return [t if f else n for t, f, n in zip(texts, fixed, new)] if len(new) == len(texts) else None
+
+
+def humanize(paragraphs, detector, locked=(), rewrites=None):
+    """Rewrite piece by piece. Yields (pieces done, pieces, pieces changed, paragraphs so far) before the first and after each one.
+
+    Headings, short lines, the reference list and `locked` paragraph numbers stay as they are. `rewrites` replaces
+    `write`, to measure rewrites made earlier.
+    """
+    paragraphs = [" ".join(p.split()) for p in paragraphs]
+    end = next((i for i, p in enumerate(paragraphs) if REFERENCES.match(p)), len(paragraphs))
+    todo, out, changed = pieces(paragraphs), [[] for _ in paragraphs], 0
+    yield 0, len(todo), 0, paragraphs
+    for done, piece in enumerate(todo, 1):
+        texts = [t for _, t in piece]
+        fixed = [i >= end or i in locked or stays(t) for i, t in piece]
+        if not all(fixed):
+            options = [restore(texts, fixed, r) for r in (rewrites or write)("\n\n".join(texts))]
+            best, _ = choose("\n\n".join(texts), ["\n\n".join(o) for o in options if o], detector)
+            if best:
+                texts = best.split("\n\n")
+                changed += 1
+        for (i, _), t in zip(piece, texts):
+            out[i].append(t)
+        yield done, len(todo), changed, [" ".join(o) for o in out]
