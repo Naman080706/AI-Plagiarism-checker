@@ -1,7 +1,7 @@
 """Compare a text with the user's library and the built-in collection: exact copies by fingerprint, reworded copies by meaning."""
 import re
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict
 from heapq import nlargest
 
 from plagiarism.library import GRAM, MIN_WORDS, WINDOW, sentences, winnow, words
@@ -9,9 +9,12 @@ from plagiarism.models import embed, entailment, shared_rare
 
 LEAST = GRAM + WINDOW - 1  # shortest run of copied words that counts
 NEAREST = 5          # library sentences compared with each sentence
-RARE = 0.4           # a pair's score: 2 * cosine + RARE * shared rare words + how far each sentence implies the other (0 to 1).
-MIN_SAME = 4.1       # Without the rare words, everyday sentences match something among millions of others.
-                     # Both set on the tuning half of plagiarism/evaluate.py, with 2 million sentences in the collection
+# A pair of sentences scores 2 * cosine + RARE * shared rare words + how far each implies the other (0 to 1)
+# + NEARBY for each other sentence, 3 at most, that resembles the same spot in the same source.
+# Cosine and meaning alone do not work: among millions of sentences every everyday sentence has a lookalike.
+RARE, NEARBY = 0.4, 0.2
+SPOT = 1500          # characters
+MIN_SAME = 4.55      # set on the tuning half of plagiarism/evaluate.py and essays, for about 1.5% false matches
 
 QUOTE = re.compile(r"“[^”]+”|\"[^\"\n]+\"")
 REFERENCES = re.compile(r"^\s*(?:references|bibliography|works cited|reference list)\s*:?\s*$", re.I | re.M)
@@ -95,12 +98,17 @@ def check(library, text, exclude=False, collection=()):
         mine = [text[slice(*parts[n][:2])] for n in unsure]
         pairs = [(n, a, b, 2 * cosine + RARE * shared_rare(a, b), source)
                  for n, a, near in zip(unsure, mine, candidates(libraries, mine)) for cosine, *source, b in near]
-        pairs = [p for p in pairs if p[3] + 1 >= MIN_SAME]  # the slow last step cannot save the others
+        pairs = [p for p in pairs if p[3] + 1 + 3 * NEARBY >= MIN_SAME]  # the slow steps below cannot save the others
+        spots = defaultdict(set)
+        for n, *_, (doc, start, _) in pairs:
+            spots[doc].add((n, start))
         mine, theirs = [a for _, a, *_ in pairs], [b for _, _, b, *_ in pairs]
         best = {}
         for (n, a, b, score, source), x, y in zip(pairs, entailment(mine, theirs), entailment(theirs, mine)):
+            others = {m for m, start in spots[source[0]] if m != n and abs(start - source[1]) <= SPOT}
+            score += (x + y) / 2 + NEARBY * min(3, len(others))
             same = [w for w, _, _ in words(a)] == [w for w, _, _ in words(b)]
-            best[n] = max(best.get(n, (0,)), (score + (x + y) / 2, "exact" if same else "reworded", source), key=lambda b: b[0])
+            best[n] = max(best.get(n, (0,)), (score, "exact" if same else "reworded", source), key=lambda b: b[0])
         for n, (score, kind, source) in best.items():
             if score >= MIN_SAME:
                 report[n] |= {"kind": kind, "source": source}

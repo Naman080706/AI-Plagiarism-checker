@@ -71,12 +71,29 @@ def test_meaning_decides_when_wording_is_only_similar(library):
     assert checker.check(library, text.replace("deluge", "water"))["sentences"][0]["kind"] is None
 
 
+def test_neighbours_from_the_same_spot_count_as_evidence(library, monkeypatch):
+    first, second = "That spring the river flooded a lower town.", "At the old bridge Dr. Smith measured 4.5 metres."
+    monkeypatch.setattr(checker, "entailment", lambda a, b: [0.0] * len(a))
+    alone = 2 * float(fake_embed([first])[0] @ fake_embed([SOURCE.split(". ")[0]])[0]) + checker.RARE * 6
+    monkeypatch.setattr(checker, "MIN_SAME", alone + 0.1)
+    assert checker.check(library, first)["sentences"][0]["kind"] is None
+    assert checker.check(library, f"{first} {second}")["sentences"][0]["kind"] == "reworded"
+
+
 def test_exclusions_drop_quotes_and_references(library):
     quote = SOURCE.split(". ")[0]
     text = f'{OTHER} "{quote}."\n\nReferences\n\n{quote}.'
     assert checker.check(library, text)["matched_words"] == 28
     r = checker.check(library, text, exclude=True)
     assert (r["percent"], r["words"], r["message"]) == (0.0, 15, "No match found in your library")
+
+
+def test_wikipedia_articles_lose_tables_marks_and_references(monkeypatch):
+    text = "# Ash\nAsh fell. [ 18 ] It was grey.\n\n## Years\n| a | b |\n|---|---|\nMore ash.\n\n## References\n[1] x\n"
+    monkeypatch.setattr(builder, "vital", set)
+    monkeypatch.setattr(builder, "key_articles", lambda n: [{"title": "Ash", "url": "u", "text": text}] if n == 0 else [])
+    assert list(builder.wikipedia()) == [
+        ("Wikipedia: Ash", "u", "CC BY-SA 4.0", "Ash\nAsh fell.  It was grey.\n\nYears\nMore ash.\n")]
 
 
 def test_built_in_collection_is_searched_too(library, tmp_path, monkeypatch):
