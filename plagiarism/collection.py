@@ -5,6 +5,7 @@ It can be stopped and started again: finished downloads and parts are kept.
 """
 import gzip
 import json
+import os
 import re
 import shutil
 import time
@@ -16,21 +17,23 @@ from itertools import batched, chain, count, islice
 
 import faiss
 import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from huggingface_hub import hf_hub_download
+from huggingface_hub import HfFileSystem, hf_hub_download
 
 from plagiarism.library import COLLECTION, Library, collection, prepare
 from plagiarism.models import DIM, embed
 
 DOWNLOADS = COLLECTION.with_name("downloads")
-WIKIPEDIA = ("wikimedia/wikipedia", "b04c8d1ceb2f5cd4588862100d08de323dccfbaa", "20231101.en/train-{:05}-of-00041.parquet")
-FILES = 0, 9, 16, 36, 37, 38, 39, 40  # these 8 of the 41 files hold about 42,000 of the articles in VITAL
+WIKIPEDIA = "datasets/HuggingFaceFW/finewiki@8bd13e72e6a002407649b3e898535f42ceb1aeb9/data/enwiki/000_{:05}.parquet"
 BOOKS = [("common-pile/libretexts_filtered", "70388bca52b4a93515e14b1d56618fd7944988fd", "libretexts-0000.json.gz"),
          ("common-pile/pressbooks_filtered", "1a1d3b50d77f834370f8eb4c0d174668dd1676bb", "pressbooks-0000.json.gz"),
          ("common-pile/oercommons_filtered", "506b6159dadcbc0dc67611cea024eedb04232fb2", "oercommons-0000.json.gz")]
 API = "https://en.wikipedia.org/w/api.php?"
 VITAL = "Category:All Wikipedia vital articles"  # about 50,000, chosen by Wikipedia's editors
-ENDING = re.compile(r"\n\s*(?:See also|Notes|References|Citations|Sources|Bibliography|Further reading|External links)\s*\n")
+ENDING = re.compile(r"\n#+ (?:See also|Notes|References|Citations|Sources|Bibliography|Further reading|External links)\s*\n")
+MARKS = re.compile(r"^\|.*\n?|^#+ |\[ [^\]\n]{1,9} \]", re.M)  # table rows, heading marks and note numbers
 
 PART = 1_000_000  # sentences. Making a part takes about 1 GB of memory
 CHUNK = 50_000    # sentences given to the embedding model at a time
@@ -67,14 +70,28 @@ def vital():
     return set(json.loads(path.read_text()))
 
 
+def key_articles(n):
+    """Key articles in file `n` of Wikipedia. Fetches only the blocks that hold one."""
+    path = DOWNLOADS / f"wikipedia-{n:02}.parquet"
+    if not path.exists():
+        wanted, found = pa.array(sorted(vital())), []
+        with HfFileSystem().open(WIKIPEDIA.format(n), cache_type="none") as f:
+            file = pq.ParquetFile(f)
+            for block in range(file.num_row_groups):
+                hits = pc.is_in(file.read_row_group(block, columns=["title"])["title"], value_set=wanted)
+                if pc.any(hits).as_py():
+                    found.append(file.read_row_group(block, columns=["title", "url", "text"]).filter(hits))
+        pq.write_table(pa.concat_tables(found), str(path) + ".tmp")
+        os.replace(str(path) + ".tmp", path)
+    return pq.read_table(path).to_pylist()
+
+
 def wikipedia():
-    wanted = vital()
-    repo, revision, name = WIKIPEDIA
-    for n in FILES:
-        for batch in pq.ParquetFile(download(repo, revision, name.format(n))).iter_batches(1000, columns=["title", "url", "text"]):
-            for row in batch.to_pylist():
-                if row["title"] in wanted:
-                    yield f"Wikipedia: {row['title']}", row["url"], "CC BY-SA 4.0", ENDING.split(row["text"])[0]
+    vital()
+    with ThreadPoolExecutor(8) as pool:
+        for rows in pool.map(key_articles, range(15)):
+            for row in rows:
+                yield f"Wikipedia: {row['title']}", row["url"], "CC BY-SA 4.0", MARKS.sub("", ENDING.split(row["text"])[0])
 
 
 def textbooks():

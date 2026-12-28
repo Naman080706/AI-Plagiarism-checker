@@ -19,7 +19,7 @@ Checked 28 December 2026. If the app is ever sold, check every row again.
 | DeBERTa-v3-large-mnli-fever-anli-ling-wanli (Laurer) | Meaning check for rewrites | MIT | https://huggingface.co/MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli |
 | Fast-DetectGPT (Bao et al., 2024) | Method of the held-out test detector | MIT | https://github.com/baoguangsheng/fast-detect-gpt |
 | GPT-Neo 2.7B | Model behind the held-out test detector | MIT | https://huggingface.co/EleutherAI/gpt-neo-2.7B |
-| Wikipedia, English, dump of 1 November 2023 | Built-in collection of the plagiarism checker: about 50,000 key articles | CC BY-SA 4.0 since June 2023 (the dataset page still says 3.0) and GFDL | https://huggingface.co/datasets/wikimedia/wikipedia |
+| FineWiki (Hugging Face, 2025): English Wikipedia, dump of August 2025 | Built-in collection of the plagiarism checker: the key articles only | CC BY-SA 4.0 and GFDL | https://huggingface.co/datasets/HuggingFaceFW/finewiki |
 | Common Pile: LibreTexts, Pressbooks, OER Commons (filtered) | Built-in collection: open textbooks and lessons | Each page has its own: CC BY, CC BY-SA, CC0, GFDL or public domain. It is stored and shown with the source | https://huggingface.co/common-pile |
 
 PERSUADE is downloaded from the copy at https://huggingface.co/datasets/nlpatunt/D_persuade_2. That page states no
