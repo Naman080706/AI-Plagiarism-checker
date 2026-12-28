@@ -77,3 +77,74 @@ def fast_detect(text):
     return float((actual - mean).sum() / var.sum().sqrt())
 
 
+def measure(out=OUT, path="data/models/detector"):
+    out, detector, m = Path(out), Detector(path), json.loads(Path(path, "metrics.json").read_text())
+    rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(out.glob("[0-9]*.json"))]
+    for r in rows:
+        lines = [line for line in r["text"].split("\n") if line.strip()]
+        *_, (_, _, changed, new) = humanize(lines, detector, rewrites=lambda _: r["rewrites"])
+        r["result"] = "\n\n".join(new) if changed else None
+    d = pd.DataFrame(rows)
+    d["final"] = d.result.fillna(d.text)
+    for col in ("text", "final"):
+        d[f"own_{col}"] = [sum(p) / len(p) for p in detector.scores(list(d[col]))]
+        d[f"held_{col}"] = d[col].map(fast_detect)
+    people = essays().query("split == 'val' and label == 0").sample(PEOPLE, random_state=0)
+    cut = threshold(people.text.map(fast_detect), MAX_FALSE)
+    d.to_json(out / "results.json", orient="records")
+    (out / "report.md").write_text(report(d, m, cut), encoding="utf-8")
+    (out / "review.html").write_text(review(d[d.result.notna()]), encoding="utf-8")
+    print((out / "report.md").read_text(encoding="utf-8"))
+
+
+def report(d, m, cut):
+    """A text passes a detector when the detector does not call it AI."""
+    def row(name, hit):
+        k, n = int(hit.sum()), len(hit)
+        low, high = interval(k, n)
+        return f"| {name} | {k} of {n} | {k / n:.0%} | {low:.0%} to {high:.0%} |"
+    limits, done = (m["t_ai"], m["t_human"]), d.result.notna()
+    head = "| | Texts | Rate | 95% range |\n|---|---|---|---|\n"
+    return "\n\n".join([
+        "# Humanizer test report",
+        f"{len(d)} AI essays the detector never trained on, {REWRITES} rewrites each. "
+        "Texts with no acceptable rewrite are returned unchanged and count as they are.",
+        "## Rewriting", head + row("At least one rewrite kept meaning and facts", done),
+        "## Our detector (used to choose the rewrite)", head + "\n".join([
+            row("Not called Likely AI, before", d.own_text < m["t_ai"]),
+            row("Not called Likely AI, after", d.own_final < m["t_ai"]),
+            row("Called Likely human, after", d.own_final.map(lambda s: label(s, *limits)) == "Likely human")]),
+        "## Fast-DetectGPT (held out, never used to choose)", head + "\n".join([
+            row("Not called AI, before", d.held_text < cut), row("Not called AI, after", d.held_final < cut)]),
+        f"Fast-DetectGPT calls a text AI from {cut:.2f} up, the level that wrongly flags 1% of {PEOPLE} student essays "
+        "written by people.",
+        "Meaning kept: not measured until someone reviews `review.html` by hand.",
+    ]) + "\n"
+
+
+def review(d):
+    """A page to judge by hand whether each rewrite kept the meaning. Answers stay in the browser."""
+    items = "".join(
+        f'<section><h2>Text {i + 1}</h2><div><p>{html.escape(r.text)}</p><p>{html.escape(r.result)}</p></div>'
+        f'<label><input type="radio" name="{r.id}" value="yes"> Meaning kept</label> '
+        f'<label><input type="radio" name="{r.id}" value="no"> Meaning changed</label></section>'
+        for i, r in enumerate(d.itertuples()))
+    return f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Review of rewrites</title>
+<style>body{{font:16px/1.6 system-ui;margin:0 auto;max-width:80rem;padding:1rem 2rem}}
+div{{display:grid;grid-template-columns:1fr 1fr;gap:2rem}}p{{white-space:pre-wrap;margin:0 0 1rem}}
+output{{position:sticky;top:0;display:block;background:#fff;padding:.75rem 0;font-weight:600;border-bottom:1px solid #999}}
+label{{margin-right:1.5rem}}section{{border-bottom:1px solid #999;padding:0 0 1.5rem}}</style>
+<h1>Did the rewrite keep the meaning?</h1><p>Original on the left, rewrite on the right. Target: at least 95%.</p><output></output>
+{items}<script>
+const saved = JSON.parse(localStorage.review || "{{}}"), all = {len(d)};
+const show = () => {{ const v = Object.values(saved); document.querySelector("output").textContent =
+  `${{v.length}} of ${{all}} reviewed, meaning kept in ${{v.filter(x => x === "yes").length}}`; }};
+for (const r of document.querySelectorAll("input")) {{
+  r.checked = saved[r.name] === r.value;
+  r.onchange = () => {{ saved[r.name] = r.value; localStorage.review = JSON.stringify(saved); show(); }};
+}}
+show();</script></html>"""
+
+
+if __name__ == "__main__":
+    {"write": write_all, "measure": measure}[sys.argv[1]](*sys.argv[2:])
