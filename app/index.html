@@ -106,3 +106,113 @@
   .unsure { --mark: var(--unsure); } .human { --mark: var(--paper); }
   .reworded mark { text-decoration: underline dotted 2px; text-underline-offset: .25em; }
 
+  .blocks { display: flex; flex-wrap: wrap; gap: 6px; }
+  .blocks i { width: 2rem; height: 2rem; border: var(--edge); background: var(--paper); }
+  .blocks .done { background: var(--ink); }
+  .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
+  .compare > div { padding: 1.25rem 1.5rem; }
+  .compare p { font: 1.0625rem/1.65 var(--reading); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .top { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; min-height: 2.75rem; margin-bottom: .75rem; }
+  .top h2 { margin: 0; }
+  .trust { padding: 1.25rem 1.5rem; }
+  .trust ul { margin: 1.25rem 0; padding-left: 1.25rem; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; margin: .5rem 0 1.25rem; font-variant-numeric: tabular-nums; }
+  th, td { padding: .4rem .9rem; text-align: left; border: 1px solid var(--ink); }
+  thead { background: var(--ink); color: #fff; }
+
+  @media (max-width: 60rem) {
+    .desk, .row, .compare, .verdict { grid-template-columns: minmax(0, 1fr); }
+    .row > aside { position: static; order: -1; margin: 1.25rem 1.5rem .5rem; }
+    .row { scroll-margin-top: 8.5rem; }
+    textarea { height: 45vh; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    html { scroll-behavior: smooth; }
+    button, summary, .download { transition: transform .07s, box-shadow .07s; }
+    .scale i { animation: slide .5s cubic-bezier(.2, .8, .2, 1); }
+    .blocks .doing { animation: blink 1.2s steps(2, jump-none) infinite; }
+    .key:disabled::before { animation: march .8s steps(4) infinite; }
+  }
+  @keyframes slide { from { left: 0; } }
+  @keyframes blink { to { background: var(--ink); } }
+  @keyframes march { to { background-position-x: 20px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Writing check</h1>
+    <p>Nothing you paste leaves this computer.</p>
+  </header>
+  <div class="desk">
+    <section class="paper" id="paper" aria-label="Your text">
+      <div class="bar">
+        <button id="pick">Open a file</button>
+        <input type="file" id="open" accept=".pdf,.docx,.txt" hidden>
+        <span id="opened" class="soft">PDF, DOCX or TXT. You can also drop it anywhere on this page.</span>
+        <output id="count" for="text">0 words</output>
+      </div>
+      <textarea id="text" maxlength="300000" aria-label="English text to check" placeholder="Paste an English text here."></textarea>
+    </section>
+    <div class="side">
+      <button class="key" id="detect" style="--pen: var(--ai)"><b>Check for AI writing</b> Shows which parts read as AI-written.</button>
+      <button class="key" id="plagiarism" style="--pen: var(--exact)"><b>Check for plagiarism</b> <span id="sources">Compares it with stored sources.</span></button>
+      <label class="option"><input type="checkbox" id="exclude"> Leave out quotations and the reference list</label>
+      <button class="key" id="rewrite" style="--pen: var(--voice)"><b>Rewrite in a human voice</b> Takes a minute or two for each part.</button>
+      <p id="error" role="alert"></p>
+      <details class="library">
+        <summary>Add your own sources</summary>
+        <p>Optional. Texts are then also compared with these files.</p>
+        <ul id="documents"></ul>
+        <form id="add">
+          <label>PDF, DOCX or TXT file <input type="file" name="file" accept=".pdf,.docx,.txt" required></label>
+          <label>Title (the file name if left empty) <input name="title" maxlength="300"></label>
+          <label>Link <input name="link" type="url" placeholder="https://" maxlength="2000"></label>
+          <label>License <input name="license" maxlength="300"></label>
+          <button>Add this source</button>
+          <p id="add-error" role="alert"></p>
+        </form>
+      </details>
+    </div>
+  </div>
+  <p id="status" class="unseen" role="status"></p>
+  <section id="result" aria-label="Result"></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const percent = x => (100 * x).toFixed(1) + "%";
+
+function el(tag, props = {}, ...children) {  // text only, so nothing pasted or uploaded can run as HTML
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+async function call(path, options) {
+  let r;
+  try { r = await fetch(path, options); } catch { throw Error("The app is not running. Start it again, then retry."); }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(typeof body.detail === "string" ? body.detail : `The request failed (${r.status}).`);
+  return body;
+}
+
+const post = (path, body) => call(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+
+async function run(button, error, work) {
+  const label = button.querySelector("b") ?? button, name = label.textContent;
+  error.textContent = "";
+  button.disabled = true;
+  label.textContent = "Working…";
+  try { await work(); } catch (e) { error.textContent = e.message; }
+  button.disabled = false;
+  label.textContent = name;
+}
+
+function given() {
+  const text = $("text").value;
+  if (text.trim()) return text;
+  $("text").focus();
+  throw Error("Paste some text or open a file first.");
+}
+
