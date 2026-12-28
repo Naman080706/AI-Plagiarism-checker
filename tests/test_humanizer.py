@@ -90,3 +90,98 @@ def test_misaligned_rewrites_are_dropped(fake_models, monkeypatch):
     assert list(h.humanize([BODY, BODY], Detector()))[-1][2:] == (0, [BODY, BODY])
 
 
+def test_word_file_keeps_everything_but_the_words(fake_models):
+    source = docx.Document()
+    source.add_heading("A quiet Title", 1)
+    p = source.add_paragraph("The room was ")
+    p.add_run("quiet").bold = True
+    p.add_run(" and nobody wanted to speak.").italic = True
+    source.add_table(1, 1).cell(0, 0).text = "quiet cell"
+    linked = source.add_paragraph(BODY)
+    linked.add_run().add_break()
+    data = io.BytesIO()
+    source.save(data)
+    paragraphs, locked, save = open_document("essay.docx", data.getvalue())
+    assert locked == {2}
+    result = docx.Document(io.BytesIO(save(list(h.humanize(paragraphs, Detector(), locked))[-1][3])))
+    assert [q.text.strip() for q in result.paragraphs] == ["A quiet Title", BODY.replace("quiet", "silent"), BODY]
+    assert result.paragraphs[0].style.name == "Heading 1" and result.paragraphs[1].runs[0].italic
+    assert result.tables[0].cell(0, 0).text == "quiet cell"
+
+
+def test_pdf_comes_back_as_a_readable_pdf(fake_models):
+    text = ["A quiet Title", " ".join([BODY] * 12), "Ōmiwa & <b>sons</b> kept the quiet shop open for many years."]
+    paragraphs, locked, save = open_document("essay.pdf", save_pdf(text))
+    assert paragraphs == text
+    again, _, _ = open_document("x.pdf", save(list(h.humanize(paragraphs, Detector(), locked))[-1][3]))
+    assert again == [text[0], *(t.replace("quiet", "silent") for t in text[1:])]
+
+
+def test_training_pairs_prefer_human_and_correct_rewrites():
+    m = pd.DataFrame([("A", 9.0, True, "best"), ("A", 11.0, True, "worst"), ("A", 10.0, True, "middle"),
+                      ("A", 8.0, False, "wrong"), ("B", 9.0, False, "wrong"), ("C", 9.0, True, "only")],
+                     columns=["source", "score", "passed", "rewrite"]).assign(text="t")
+    assert train.pairs(m) == [("t", "best", "worst"), ("t", "best", "wrong")]
+
+
+def test_best_round_needs_texts_that_pass_both_checks():
+    rounds = [{"round": 0, "not_called_ai": 0.0, "score": 11.8}, {"round": 1, "not_called_ai": 0.4, "score": 9.0},
+              {"round": 2, "not_called_ai": 0.1, "score": 8.0}]
+    assert train.best(rounds) == 1 and train.best(rounds[:1]) == 0
+
+
+def test_marks_put_headings_back_and_keep_failed_rewrites(fake_models):
+    m = train.mark(f"A quiet Title\n{BODY}", [f"Another\n\n{BODY.replace('quiet', 'silent')}", "one line only"], Detector())
+    assert list(m.passed) == [True, False]
+    assert m.rewrite[0] == "A quiet Title\n\n" + BODY.replace("quiet", "silent") and m.rewrite[1] == "one line only"
+
+
+def test_texts_that_do_not_fit_together_are_written_in_smaller_groups(monkeypatch):
+    class Tokenizer:
+        def apply_chat_template(self, chats, **_):
+            ids = torch.tensor([[int(c[0]["content"][-1])] for c in chats])
+            return type("Batch", (dict,), {"to": lambda self, device: self})(input_ids=ids)
+
+        def batch_decode(self, ids, **_):
+            return [f"{i}" for i in ids[:, 0].tolist()]
+
+    class Model:
+        device, sizes = "cpu", []
+
+        def generate(self, input_ids, num_return_sequences, **_):
+            self.sizes.append(len(input_ids))
+            if len(input_ids) > 2:
+                raise torch.OutOfMemoryError
+            return input_ids.repeat_interleave(num_return_sequences, 0).repeat(1, 2)
+
+    monkeypatch.setattr(h, "writer", lambda trained: (Tokenizer(), Model()))
+    assert h.write_batch(list("12345"), n=2) == [[i, i] for i in "12345"]
+    assert Model.sizes == [5, 2, 3, 1, 2]
+
+
+@pytest.mark.parametrize("fails, kept", [(None, 2), ("2", 1)])
+def test_a_broken_run_goes_on_and_keeps_the_best_round(monkeypatch, tmp_path, fails, kept):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(train, "ROUNDS", 2)
+    monkeypatch.setattr(train.torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(train, "summary", lambda r: {"round": r, "not_called_ai": r / 10, "score": 1.0})
+    (train.OUT / "1").mkdir(parents=True)  # round 0 is written and the first training is done
+    for done in ("0-0.parquet", "1/adapter_config.json"):
+        (train.OUT / done).touch()
+    calls = []
+
+    def call(*commands):
+        for command, _ in commands:
+            step = command[command.index("humanizer.train") + 1:]
+            calls.append(" ".join(step[:2]))
+            if step[0] == "dpo":
+                (train.OUT / str(int(step[1]) + 1)).mkdir()
+                (train.OUT / str(int(step[1]) + 1) / "adapter_config.json").touch()
+            elif step[1] == fails:
+                return False
+        return True
+    monkeypatch.setattr(train, "call", call)
+    train.run()
+    assert calls == ["write 1", "dpo 1", "write 2"]
+    assert train.best(train.json.loads((train.KEPT / "rounds.json").read_text())) == kept
+    assert (train.KEPT / "adapter_config.json").exists()
