@@ -80,3 +80,76 @@ def unwrap(pages):
     return "\n\n".join(out)
 
 
+def read_file(name, data):
+    """Text of an uploaded PDF, DOCX or TXT file."""
+    kind = Path(name).suffix.lower()
+    if kind == ".doc":
+        raise ValueError("This is the old Word format. Open it in Word, save it as .docx, then use that file.")
+    if kind not in (".pdf", ".docx", ".txt"):
+        raise ValueError("Only PDF, DOCX and TXT files can be used.")
+    try:
+        if kind == ".docx":
+            text = "\n\n".join(p.text for p in docx.Document(io.BytesIO(data)).paragraphs)
+        elif kind == ".pdf":
+            text = unwrap([page.extract_text() for page in pypdf.PdfReader(io.BytesIO(data)).pages])
+        else:
+            text = data.decode("utf-8-sig", errors="replace")
+    except Exception as e:  # both parsers raise many kinds of error on damaged or locked files
+        raise ValueError(f"{name} could not be read. It may be damaged or password-protected.") from e
+    if not words(text):
+        raise ValueError("No readable text found. A scanned PDF needs text recognition (OCR) first.")
+    return text
+
+
+class Library:
+    def __init__(self, folder, fixed=False):
+        """fixed: never added to, so its search index can stay on disk instead of in memory."""
+        self.lock = threading.RLock()
+        self.vectors = Path(folder, "library.faiss")
+        self.vectors.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(Path(folder, "library.db"), check_same_thread=False)
+        self.db.executescript(SCHEMA)
+        self.index = (faiss.read_index(str(self.vectors), faiss.IO_FLAG_MMAP_IFC if fixed else 0) if self.vectors.exists()
+                      else faiss.IndexIDMap2(faiss.IndexFlatIP(DIM)))
+
+    @property
+    def size(self):
+        return self.db.execute("select max(id) from documents").fetchone()[0] or 0
+
+    def documents(self):
+        with self.lock:
+            rows = self.db.execute("select id, title, link, license from documents order by title").fetchall()
+        return [dict(zip(("id", "title", "link", "license"), r)) for r in rows]
+
+    def add(self, title, text, link="", license="", save=True):
+        """Add one document and return its id. The same text is only stored once. save=False: call save() yourself."""
+        if len(words(text)) < MIN_WORDS:
+            raise ValueError(f"The text needs at least {MIN_WORDS} words.")
+        spans, prints = prepare(text)
+        vectors = embed([text[a:b] for a, b in spans])
+        with self.lock:
+            old = self.db.execute("select id from documents where text = ?", (text,)).fetchone()
+            if old:
+                return old[0]
+            with self.db:  # one transaction: a failure below leaves no half-added document
+                doc = self.db.execute("insert into documents(title, link, license, text) values(?, ?, ?, ?)",
+                                      (title, link, license, text)).lastrowid
+                ids = [self.db.execute("insert into sentences(document, start, end) values(?, ?, ?)",
+                                       (doc, a, b)).lastrowid for a, b in spans]
+                self.db.executemany("insert into fingerprints values(?, ?, ?)",
+                                    [(h, doc, at) for h, at in prints])
+                if ids:
+                    self.index.add_with_ids(vectors, np.array(ids, dtype="int64"))
+                    if save:
+                        self.save()
+            return doc
+
+    def save(self):
+        """Write the FAISS index. It rewrites the whole file, so big imports should call it once at the end."""
+        faiss.write_index(self.index, str(self.vectors) + ".tmp")
+        os.replace(str(self.vectors) + ".tmp", self.vectors)
+
+
+def collection(folder=COLLECTION):
+    """The built-in sources, in parts. Empty until plagiarism/collection.py has made them."""
+    return [Library(p.parent, fixed=True) for p in sorted(folder.glob("[0-9][0-9]/library.faiss"))]
