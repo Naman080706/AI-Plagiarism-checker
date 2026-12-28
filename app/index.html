@@ -324,3 +324,111 @@ $("plagiarism").onclick = () => run($("plagiarism"), $("error"), async () => {
   $("result").scrollIntoView();
 });
 
+/** Rewriting streams one JSON line per finished part. Returns the last line, the result. */
+async function rewrite(path, options, progress) {
+  const r = await fetch(path, options).catch(() => { throw Error("The app is not running. Start it again, then retry."); });
+  if (!r.ok) throw Error((await r.json().catch(() => ({}))).detail ?? `The request failed (${r.status}).`);
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "", last = {};
+  try {
+    for (let chunk; !(chunk = await reader.read()).done;) {
+      const lines = (rest + chunk.value).split("\n");
+      rest = lines.pop();
+      for (const line of lines) { last = JSON.parse(line); if ("done" in last) progress(last); }
+    }
+  } catch { last = {}; }
+  if (!("text" in last)) throw Error("Rewriting stopped early. The window running the app shows why.");
+  return last;
+}
+
+$("rewrite").onclick = () => run($("rewrite"), $("error"), async () => {
+  const text = given();
+  const progress = p => {
+    const said = `${p.done} of ${p.pieces} parts done`;
+    show(said, verdict("voice", "Rewriting", [el("div", {className: "blocks"}, ...Array.from({length: p.pieces}, (_, i) =>
+      el("i", {className: i < p.done ? "done" : i === p.done ? "doing" : ""})))],
+      el("p", {}, `${said}. Each part takes a minute or two. Keep this page open.`)));
+    if (!p.done) $("result").scrollIntoView();
+  };
+  const form = new FormData();
+  if (opened) form.append("file", opened.file);
+  const r = opened ? await rewrite("/humanize/file", {method: "POST", body: form}, progress)
+    : await rewrite("/humanize", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})}, progress);
+  const title = r.changed ? "Rewritten" : "Not changed", notes = [], parts = [];
+  if (r.changed < r.pieces) notes.push(el("p", {}, `${r.pieces - r.changed} of ${r.pieces} parts stayed as they were, because no rewrite ` +
+    "kept the meaning and every number, name, quotation and citation."));
+  if (r.changed) {
+    notes.push(el("p", {}, `Our own detector says ${r.before.label} before and ${r.after.label} now. Other detectors may still flag it. ` +
+      "Read it before you use it."));
+    if (r.file) {
+      const bytes = Uint8Array.from(atob(r.file.data), c => c.charCodeAt(0));
+      if (/pdf$/i.test(r.file.name)) notes.push(el("p", {}, "The new PDF has the text and headings. Pictures, tables and the original layout are not carried over."));
+      notes.push(el("a", {className: "download", download: r.file.name, href: URL.createObjectURL(new Blob([bytes]))}, `Download ${r.file.name}`));
+    }
+    const copy = el("button", {onclick: async () => {
+      await navigator.clipboard.writeText(r.text).then(() => { copy.textContent = "Copied"; }, () => { copy.textContent = "Copying was blocked"; });
+      setTimeout(() => { copy.textContent = "Copy the rewrite"; }, 2000);
+    }}, "Copy the rewrite");
+    parts.push(el("div", {className: "compare"}, el("div", {}, el("div", {className: "top"}, el("h2", {}, "Original")), el("p", {}, text)),
+      el("div", {}, el("div", {className: "top"}, el("h2", {}, "Rewrite"), copy), el("p", {}, r.text))));
+  }
+  show(title, verdict(r.changed ? "voice" : "human", title, [], ...notes), ...parts);
+});
+
+let opened = null;  // the open file, until its text is edited
+const openFile = file => run($("pick"), $("error"), async () => {
+  const form = new FormData();
+  form.append("file", file);
+  $("text").value = (await call("/text", {method: "POST", body: form})).text;
+  $("text").oninput();
+  opened = {file};
+  $("opened").textContent = `${file.name} is open. Rewriting it gives you a finished ${file.name.split(".").pop().toUpperCase()} file to download.`;
+});
+
+$("pick").onclick = () => $("open").click();
+$("open").onchange = () => {
+  const [file] = $("open").files;
+  $("open").value = "";  // so the same file can be opened again
+  if (file) openFile(file);
+};
+
+// A file dropped anywhere opens here. Without this the browser would leave the page and lose the text.
+const dropped = e => e.dataTransfer.types.includes("Files") && e.target.type !== "file";
+document.ondragover = e => { if (dropped(e)) { e.preventDefault(); $("paper").classList.add("over"); } };
+document.ondragleave = e => { if (!e.relatedTarget) $("paper").classList.remove("over"); };
+document.ondrop = e => {
+  $("paper").classList.remove("over");
+  if (!dropped(e)) return;
+  e.preventDefault();
+  openFile(e.dataTransfer.files[0]);
+};
+
+$("text").oninput = () => {
+  if (opened) $("opened").textContent = "You changed the text, so a rewrite will use what is in the box and give no file.";
+  opened = null;
+  const n = ($("text").value.match(/\S+/g) || []).length;
+  $("count").textContent = `${n.toLocaleString("en")} ${n === 1 ? "word" : "words"}`;
+};
+
+let compared = "";  // what a plagiarism check compares with, in words
+async function showLibrary() {
+  const {built_in, documents} = await call("/library");
+  const own = documents.length && `${documents.length} of your own ${documents.length === 1 ? "source" : "sources"}`;
+  const all = [built_in && `${built_in.toLocaleString("en")} Wikipedia articles and textbook pages`, own].filter(Boolean).join(", and ");
+  compared = all ? `Compared with ${all}.` : "There was nothing to compare with: add your own sources first.";
+  $("sources").textContent = all ? `Compares it with ${all}.` : "Add your own sources below first.";
+  $("documents").replaceChildren(...documents.map(d => el("li", {}, d.title)));
+}
+
+$("add").onsubmit = event => {
+  event.preventDefault();
+  run($("add").querySelector("button"), $("add-error"), async () => {
+    await call("/library", {method: "POST", body: new FormData($("add"))});
+    $("add").reset();
+    await showLibrary();
+  });
+};
+showLibrary().catch(e => { $("error").textContent = e.message; });
+</script>
+</body>
+</html>
