@@ -87,3 +87,84 @@ def textbooks():
                 yield m["title"] or row["text"].split("\n")[0], m["url"], license, row["text"]
 
 
+def documents():
+    """(title, link, license, text) of every source, each text once, always in the same order."""
+    seen = set()
+    for *about, text in chain(textbooks(), wikipedia()):
+        text = text.encode("utf-8", "ignore").decode().replace("\0", " ")  # SQLite cannot store these
+        key = " ".join(text.split())
+        if len(key.split()) >= 50 and hash(key) not in seen:
+            seen.add(hash(key))
+            yield *about, text
+
+
+def build(folder, docs, workers):
+    """Write one part of the collection, a Library, from the next documents in `docs`."""
+    temp = folder.with_name(folder.name + " unfinished")
+    shutil.rmtree(temp, ignore_errors=True)
+    library = Library(temp)
+    db, index, early, prints, waiting, total = library.db, None, [], [], [], 0
+    db.executescript("pragma journal_mode = off; pragma synchronous = off")
+
+    def add(vectors, last=False):
+        nonlocal index
+        if index is None:
+            early.append(vectors)
+            if not last and sum(map(len, early)) < TRAIN:
+                return
+            vectors = np.concatenate(early)
+            early.clear()
+            index = faiss.index_factory(DIM, f"IVF{min(2048, max(1, len(vectors) // 40))},SQ4", faiss.METRIC_INNER_PRODUCT)
+            index.nprobe = 64
+            index.train(vectors)
+        index.add_with_ids(vectors, np.arange(index.ntotal + 1, index.ntotal + 1 + len(vectors)))  # ids in `sentences`
+
+    with ThreadPoolExecutor(1) as gpu:  # embeds one chunk while the next is prepared
+        running, doc = None, 0
+        for batch in batched(docs, 200):
+            for row, (spans, found) in zip(batch, workers.map(prepare, [row[-1] for row in batch], chunksize=5)):
+                doc += 1
+                db.execute("insert into documents(title, link, license, text) values(?, ?, ?, ?)", row)
+                db.executemany("insert into sentences(document, start, end) values(?, ?, ?)", [(doc, a, b) for a, b in spans])
+                prints.append(np.array([(h, doc, at) for h, at in found], dtype="i8, i4, i4"))
+                waiting += [row[-1][a:b] for a, b in spans]
+                total += len(spans)
+            if len(waiting) >= CHUNK:
+                if running:
+                    add(running.result())
+                running, waiting = gpu.submit(embed, waiting, 256), []
+                print(f"{folder.name}: {doc:,} documents, {total:,} sentences", flush=True)
+            if total >= PART:
+                break
+        if running:
+            add(running.result())
+    add(embed(waiting), last=True)
+    faiss.write_index(index, str(library.vectors))
+    rows = np.concatenate(prints)
+    rows = rows[rows["f0"].argsort(kind="stable")]  # in order of the table's key, which makes adding them fast
+    times = np.unique(rows["f0"], return_counts=True)[1]
+    rows = rows[np.repeat(times, times) <= COMMON]
+    db.executemany("insert into fingerprints values(?, ?, ?)",
+                   (r for s in range(0, len(rows), 10**6) for r in rows[s:s + 10**6].tolist()))
+    db.commit()
+    db.close()
+    temp.rename(folder)
+
+
+def main():
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    done = collection()
+    docs = islice(documents(), sum(p.size for p in done), None)
+    for p in done:
+        p.db.close()
+    with ProcessPoolExecutor(2) as workers:
+        for n in count(len(done)):
+            first = next(docs, None)
+            if first is None:
+                break
+            build(COLLECTION / f"{n:02}", chain([first], docs), workers)
+    print(sum(p.size for p in collection()), "documents")
+
+
+if __name__ == "__main__":
+    main()
