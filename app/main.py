@@ -84,3 +84,90 @@ def metrics():
     return need_detector()[1]
 
 
+@app.post("/detect")
+def detect(request: TextRequest):
+    detector, m = need_detector()
+    limits = {"t_ai": m["t_ai"], "t_human": m["t_human"]}
+    if len(request.text.split()) < MIN_WORDS:
+        return {"label": "Can't tell", "score": None, "parts": [], **limits,
+                "reason": f"Texts under {MIN_WORDS} words are too short to judge."}
+    with busy:
+        scores = detector.scores([request.text])[0]
+    # shortcut: parts are 350 words, so a shorter text is one part. Score smaller pieces if that is too coarse.
+    parts = [{"start": a, "end": b, "score": s, "label": label(s, **limits)}
+             for (a, b), s in zip(windows(request.text), scores)]
+    score = sum(scores) / len(scores)
+    return {"label": label(score, **limits), "score": score, "parts": parts, **limits, "reason": None}
+
+
+@app.post("/text")
+def text_of_file(file: Annotated[UploadFile, File()]):
+    """The text of a PDF, DOCX or TXT file, to check it."""
+    try:
+        return {"text": read_file(file.filename, read_upload(file))}
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/library")
+def documents():
+    return {"built_in": sum(part.size for part in state["built_in"]), "documents": state["library"].documents()}
+
+
+@app.post("/library")
+def add_document(file: Annotated[UploadFile, File()], title: Annotated[str, Form(max_length=300)] = "",
+                 link: Annotated[str, Form(max_length=2000)] = "", license: Annotated[str, Form(max_length=300)] = ""):
+    if link and not re.match(r"https?://", link):
+        raise HTTPException(422, "The link must start with http:// or https://")
+    data = read_upload(file)
+    try:
+        text = read_file(file.filename, data)
+        with busy:
+            return {"id": state["library"].add(title.strip() or Path(file.filename).stem, text, link, license)}
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.post("/plagiarism")
+def plagiarism(request: PlagiarismRequest):
+    with busy:
+        return check(state["library"], request.text, request.exclude, state["built_in"])
+
+
+def rewriting(paragraphs, locked=(), save=None, name=None):
+    """Streams one JSON line per piece, because a long document takes minutes, then one with the result."""
+    detector, m = need_detector()
+    if sum(len(p.split()) for p in paragraphs) < MIN_WORDS:
+        raise HTTPException(422, f"Rewriting needs at least {MIN_WORDS} words.")
+
+    def lines():
+        steps = humanize(paragraphs, detector, locked)
+        while True:
+            with busy:  # let other checks in between pieces
+                step = next(steps, None)
+            if step is None:
+                break
+            done, pieces, changed, new = step
+            yield json.dumps({"done": done, "pieces": pieces}) + "\n"
+        with busy:
+            scores = [sum(p) / len(p) for p in detector.scores([" ".join(paragraphs), " ".join(new)])]
+        before, after = ({"label": label(s, m["t_ai"], m["t_human"]), "score": s} for s in scores)
+        file = save and {"name": name, "data": base64.b64encode(save(new)).decode()}
+        yield json.dumps({"text": "\n\n".join(new), "pieces": pieces, "changed": changed, "before": before,
+                          "after": after, "file": file}) + "\n"
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
+@app.post("/humanize")
+def humanize_text(request: TextRequest):
+    return rewriting([p for p in request.text.split("\n") if p.strip()])
+
+
+@app.post("/humanize/file")
+def humanize_file(file: Annotated[UploadFile, File()]):
+    """The same, for a PDF, DOCX or TXT file. The last line holds the finished file."""
+    path = Path(file.filename)
+    try:
+        return rewriting(*open_document(file.filename, read_upload(file)), f"{path.stem} (rewritten){path.suffix}")
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
