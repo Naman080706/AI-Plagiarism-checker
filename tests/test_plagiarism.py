@@ -71,3 +71,73 @@ def test_meaning_decides_when_wording_is_only_similar(library):
     assert checker.check(library, text.replace("deluge", "water"))["sentences"][0]["kind"] is None
 
 
+def test_exclusions_drop_quotes_and_references(library):
+    quote = SOURCE.split(". ")[0]
+    text = f'{OTHER} "{quote}."\n\nReferences\n\n{quote}.'
+    assert checker.check(library, text)["matched_words"] == 28
+    r = checker.check(library, text, exclude=True)
+    assert (r["percent"], r["words"], r["message"]) == (0.0, 15, "No match found in your library")
+
+
+def test_built_in_collection_is_searched_too(library, tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "embed", fake_embed)
+    monkeypatch.setattr(builder, "PART", 3)
+    monkeypatch.setattr(builder, "COMMON", 2)
+    everyday = "At the end of the day we all want to go home."
+    docs = iter([("Volcano", "https://example.org/v", "CC0", "Ash fell. The volcano covered three nearby villages in grey ash."),
+                 *((f"Diary {n}", "", "", f"{everyday} Entry number {n} is about something else.") for n in range(3))])
+    with ThreadPoolExecutor(1) as workers:
+        builder.build(tmp_path / "built in" / "00", docs, workers)
+    built_in = lib.collection(tmp_path / "built in")
+    text = f"The volcano covered three nearby villages in grey ash. {OTHER} {SOURCE.split('. ')[0]}. {OTHER}"
+    r = checker.check(library, text, collection=built_in)
+    assert [s["kind"] and s["source"]["title"] for s in r["sentences"]] == ["Volcano", None, "Flood report", None]
+    assert built_in[0].size == 4 and checker.exact_runs(built_in[0], lib.words(everyday)) == []
+    built_in[0].db.close()
+
+
+def test_empty_text_and_empty_library(tmp_path):
+    empty = lib.Library(tmp_path / "new")
+    assert checker.check(empty, "")["percent"] == 0.0
+    assert checker.check(empty, OTHER)["message"] == "No match found in your library"
+    empty.db.close()
+
+
+def test_library_survives_a_restart_and_stores_a_text_once(library, tmp_path):
+    assert library.add("Same again", SOURCE) == 1
+    again = lib.Library(tmp_path)
+    assert len(again.documents()) == 1 and again.index.ntotal == library.index.ntotal == 2
+    again.db.close()
+
+
+def test_files_become_text():
+    d, out = docx.Document(), io.BytesIO()
+    d.add_paragraph("Hello from Word")
+    d.save(out)
+    assert "Hello from Word" in lib.read_file("a.DOCX", out.getvalue())
+    assert lib.read_file("a.txt", "\ufeffcaf\u00e9".encode()) == "caf\u00e9"
+    stream = b"BT /F1 12 Tf 72 720 Td (Hello from a PDF) Tj ET"
+    pdf = (b"%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+           b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1<</Type/Font"
+           b"/Subtype/Type1/BaseFont/Helvetica>>>>>>>>endobj\n4 0 obj<</Length %d>>stream\n%s\nendstream endobj\n"
+           b"trailer<</Root 1 0 R>>\nstartxref\n0\n%%%%EOF" % (len(stream), stream))
+    assert "Hello from a PDF" in lib.read_file("a.pdf", pdf)
+    with pytest.raises(ValueError):
+        lib.read_file("a.exe", b"")
+    for name in ("broken.pdf", "broken.docx"):
+        with pytest.raises(ValueError, match="could not be read"):
+            lib.read_file(name, b"not really a document")
+
+
+def test_unusable_files_say_what_to_do():
+    for name, hint in (("scan.txt", "OCR"), ("old.doc", ".docx")):
+        with pytest.raises(ValueError, match=hint):
+            lib.read_file(name, b" ")
+
+
+def test_pdf_lines_become_paragraphs():
+    long = "words that fill the whole width of one printed line"
+    pages = [f"My title\n{long}\n{long} hyphen-\nated {long}\nshort end.\n{long}\n1 / 2", f"{long}\nthe end.\n• {long}\n• {long}"]
+    assert lib.unwrap(pages).split("\n\n") == [
+        "My title", f"{long} {long} hyphenated {long} short end.", f"{long} {long} the end.",
+        f"• {long}", f"• {long}"]
