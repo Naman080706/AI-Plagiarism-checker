@@ -216,3 +216,111 @@ function given() {
   throw Error("Paste some text or open a file first.");
 }
 
+/** Show a result. Screen readers hear only the first argument, not the whole text again. */
+function show(said, ...nodes) {
+  $("status").textContent = said;
+  $("result").replaceChildren(...nodes);
+}
+
+const verdict = (look, title, aside, ...text) => el("div", {className: "verdict " + look}, el("b", {}, title), ...aside, el("div", {}, ...text));
+
+/** Where the score falls between the two cut-offs. The outer blocks are cut short, so only the middle one is to scale. */
+function scale({score, t_human, t_ai, label}) {
+  const at = score <= t_human ? Math.max(0, 1 - (t_human - score) / 16)
+    : score < t_ai ? 1 + (score - t_human) / (t_ai - t_human) : 2 + Math.min(1, (score - t_ai) / 3);
+  const out = el("div", {className: "scale"}, ...["Likely human", "Can't tell", "Likely AI"].map(name =>
+    el("span", {className: name === label ? "here" : ""}, name)), el("small", {}, t_human.toFixed(1)), el("small", {}, t_ai.toFixed(1)), el("i"));
+  out.style.setProperty("--at", at / 3);
+  return out;
+}
+
+/** Show the text with marked spans, each beside its margin note, under a map of the whole text to jump around with. */
+function sheet(text, spans, unit) {
+  const out = el("div", {className: "sheet"}), rows = [], bits = [];
+  let at = 0;
+  const plain = to => { if (text.slice(at, to).trim()) out.append(el("div", {className: "row"}, el("div", {}, text.slice(at, to).trim()))); };
+  for (const s of spans) {
+    const start = Math.max(s.start, at);  // the last part of a long text overlaps the one before
+    plain(start);
+    rows.push(el("div", {className: "row " + s.look}, el("div", {}, el("mark", {}, text.slice(start, s.end))), el("aside", {}, ...s.note)));
+    out.append(rows.at(-1));
+    const i = bits.length, bit = el("i", {className: s.look, title: s.note[0].textContent, onclick: () => go(i)});
+    bit.style.left = 100 * start / text.length + "%";
+    bit.style.width = 100 * (s.end - start) / text.length + "%";
+    bits.push(bit);
+    at = s.end;
+  }
+  plain(text.length);
+  if (rows.length < 2) return out;
+
+  let now = -1;
+  const where = el("output", {}, `${rows.length} ${unit}`);
+  function go(i) {
+    now = (i + rows.length) % rows.length;
+    for (const list of [rows, bits]) list.forEach((node, n) => node.classList.toggle("now", n === now));
+    where.textContent = `${now + 1} of ${rows.length}`;
+    rows[now].scrollIntoView();
+  }
+  const strip = el("div", {className: "strip"}, ...bits);
+  strip.setAttribute("aria-hidden", "true");  // the buttons do the same from the keyboard
+  out.prepend(el("div", {className: "guide"}, el("button", {onclick: () => go(Math.max(now, 0) - 1)}, "Previous"),
+    el("button", {onclick: () => go(now + 1)}, "Next"), where, strip));
+  return out;
+}
+
+function rateTable(title, rows, column) {
+  const body = el("tbody");
+  for (const r of rows) {
+    body.append(el("tr", {}, el("th", {scope: "row"}, r.group), el("td", {}, r.n.toLocaleString("en")),
+      el("td", {}, r.n ? percent(r.likely_ai) : "not measured"), el("td", {}, r.n ? `${percent(r.low)} to ${percent(r.high)}` : "")));
+  }
+  const head = el("tr", {}, ...["Group", "Texts tested", column, "95% range"].map(t => el("th", {scope: "col"}, t)));
+  return el("div", {className: "scroll"}, el("h2", {}, title), el("table", {}, el("thead", {}, head), body));
+}
+
+function errorRates(m) {
+  const [all, ...groups] = m.human, worst = groups.reduce((a, b) => b.likely_ai > a.likely_ai ? b : a);
+  const details = el("details", {}, el("summary", {}, "All measured error rates"),
+    el("ul", {}, ...Object.entries(m.targets).map(([t, ok]) => el("li", {}, `${ok ? "Met" : "Missed"}: ${t}`))),
+    rateTable("People wrongly accused", m.human, "Called Likely AI"),
+    rateTable("AI writing caught", m.ai, "Called Likely AI"),
+    rateTable("AI writing caught after tricks to hide it", m.attack_ai, "Called Likely AI"));
+  return el("div", {className: "trust"}, el("h2", {}, "How far to trust this"),
+    el("p", {}, `In tests, ${percent(all.likely_ai)} of ${all.n.toLocaleString("en")} texts written by people were wrongly called Likely AI. ` +
+      `The worst group was "${worst.group}" at ${percent(worst.likely_ai)}. Never treat this label as proof.`), details);
+}
+
+$("detect").onclick = () => run($("detect"), $("error"), async () => {
+  const text = given();
+  const [r, m] = await Promise.all([post("/detect", {text}), call("/metrics")]);
+  const looks = {"Likely AI": "ai", "Likely human": "human", "Can't tell": "unsure"};
+  const spans = r.parts.map(p => ({...p, look: looks[p.label], note: [el("strong", {}, p.label), ` (score ${p.score.toFixed(1)})`]}));
+  const ai = r.parts.filter(p => p.label === "Likely AI").length;
+  show(r.label, verdict(looks[r.label], r.label, r.score === null ? [] : [scale(r)],
+    ...(ai && r.label !== "Likely AI" ? [el("p", {}, el("strong", {}, `But ${ai} of its ${r.parts.length} parts ${ai === 1 ? "is" : "are"} Likely AI.`))] : []),
+    el("p", {}, r.reason ?? `Score ${r.score.toFixed(1)}. It is Likely AI from ${r.t_ai.toFixed(1)} up, and Likely human from ${r.t_human.toFixed(1)} down. ` +
+      "The score is the average of the parts below.")),
+    ...(spans.length ? [sheet(text, spans, "parts")] : []), errorRates(m));
+  $("result").scrollIntoView();
+});
+
+$("plagiarism").onclick = () => run($("plagiarism"), $("error"), async () => {
+  const text = given();
+  const r = await post("/plagiarism", {text, exclude: $("exclude").checked});
+  const matches = [];
+  for (const m of r.sentences.filter(s => s.kind)) {  // neighbours copied from one passage share a note
+    const last = matches.at(-1);
+    if (last && last.kind === m.kind && last.source.text === m.source.text && !text.slice(last.end, m.start).trim()) last.end = m.end;
+    else matches.push(m);
+  }
+  const spans = matches.map(({start, end, kind, source: s}) => ({start, end, look: kind, note: [
+    el("strong", {}, kind === "exact" ? "Exact copy" : "Reworded"), " from ",
+    s.link ? el("a", {href: s.link, target: "_blank", rel: "noreferrer"}, s.title) : s.title,
+    s.license ? ` (${s.license})` : "", el("q", {}, s.text.trim())]}));
+  const title = r.message ?? `${r.percent}% of the words match your library`;
+  show(title, verdict(matches.length ? "exact" : "human", title, [],
+    el("p", {}, `${r.matched_words.toLocaleString("en")} of ${r.words.toLocaleString("en")} words. ${compared} Ordinary websites are not checked.`)),
+    sheet(text, spans, "matches"));
+  $("result").scrollIntoView();
+});
+
