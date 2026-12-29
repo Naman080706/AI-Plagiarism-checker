@@ -1,6 +1,7 @@
 """Rewrite a text several times, drop rewrites that change its meaning or facts, keep the most human one."""
 import math
 import re
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
@@ -23,16 +24,20 @@ EVIDENCE = 3     # sentences of one text that may together support a sentence of
 # those with one sentence added or dropped, so a person still has to read the result.
 MIN_SUPPORT = 0.8        # average over all sentences: does it follow from the other text?
 MAX_CONTRADICTION = 0.7  # worst sentence: does the other text contradict it?
+# Detector points for one added slang word per 100 words. One in a 200-word text costs as much as the whole "Can't tell"
+# range. On earlier training rewrites, lower values still preferred slang to win detector points.
+SLANG_COST = 10
 
 # Kaggle's T4 has no bfloat16 of its own and is slow at imitating it.
 HALF = torch.bfloat16 if DEVICE == "cpu" or torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
 AT_ONCE = 5 if DEVICE == "cuda" and torch.cuda.get_device_properties(0).total_memory > 12e9 else 1  # texts that fit
 
-PROMPT = """Rewrite the text below so it reads as if a person wrote it, in their own natural voice.
+PROMPT = """Rewrite the text below so it reads as if a person wrote it.
 
 - Keep the meaning of every sentence. Add nothing, drop nothing and change no claim.
 - Copy every number, name, quotation and citation exactly as it is.
-- Change the wording and sentence structure throughout. Mix short and long sentences. Use plain, everyday words.
+- Change the wording and sentence structure throughout. Mix short and long sentences. Use plain words.
+- Keep the tone of the text, as formal or informal as it is. Use standard written English: no slang, no chatty filler.
 - Keep the same paragraphs and roughly the same length.
 - Reply with the rewritten text only.
 
@@ -44,6 +49,15 @@ CITATION = re.compile(r"\([^()]*\b\d{4}[a-z]?\b[^()]*\)|\[\d+(?:\s*[,–-]\s*\d+
 CAPITAL = re.compile(r"\b[A-Z][\w-]*")
 END = re.compile(r"[.!?][\"')\]]*$")
 STRAIGHT = str.maketrans("‘’“”", "''\"\"")
+# shortcut: a fixed list, mostly the words the first training run learned to add; extend it if a new run finds others
+SLANG = re.compile(
+    r"\b(?:yeah?|yep|yup|nah|nope|ok|okay|hey|wow|boom|oops|ugh|huh|gotta|gonna|wanna|gimme|lemme|dunno|kinda|sorta|outta|"
+    r"ain't|y'all|em|cuz|stuff|folks?|kids?|guys?|dudes?|bros?|buddy|buddies|cops?|bucks|cool(?:er|est)?|awesome|epic|legit|"
+    r"lame|dumb|super|totally|honestly|basically|literally|crazy|insane|wild|weird|nasty|gross|goofy|mess(?:y|es|ed|ing)?|"
+    r"chill(?:ed|ing)?|vibes?|hyped?|freak\w*|sucks?|screw(?:ed|ing)?|crap\w*|damn|heck|hell|pics?|info|temps?|bunch|tons?|"
+    r"loads|lots|dig|ditch(?:ed|ing)?|nail(?:s|ed) it|pretty much|you know,|look,|big deal|bottom line|no-brainer|for real|"
+    r"my take|hang(?:ing)? out|popp?(?:ed|ing|s)? up|the (?:thing|deal) is|"
+    r"way (?:more|less|too|better|worse|easier|harder|bigger|faster))(?![\w'])", re.I)
 
 
 def names(text):
@@ -91,6 +105,12 @@ def meaning(original, rewrites):
 def same_meaning(scores):
     support, contradiction = zip(*scores)
     return sum(support) / len(support) >= MIN_SUPPORT and max(contradiction) <= MAX_CONTRADICTION
+
+
+def slang(original, rewrite):
+    """Slang words per 100 words of the rewrite that the original does not have."""
+    a, b = (Counter(w.lower() for w in SLANG.findall(t.translate(STRAIGHT))) for t in (original, rewrite))
+    return 100 * (b - a).total() / max(1, len(rewrite.split()))
 
 
 def load_writer(device=DEVICE):
@@ -146,11 +166,11 @@ def passing(original, rewrites):
 
 
 def choose(original, rewrites, detector):
-    """The passing rewrite the detector finds most human, or None. Also returns how many passed."""
+    """The passing rewrite the detector finds most human without added slang, or None. Also returns how many passed."""
     passed = passing(original, rewrites)
     if not passed:
         return None, 0
-    scores = [sum(p) / len(p) for p in detector.scores(passed)]
+    scores = [sum(p) / len(p) + SLANG_COST * slang(original, r) for r, p in zip(passed, detector.scores(passed))]
     return passed[scores.index(min(scores))], len(passed)
 
 

@@ -17,7 +17,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from detector.data import AI_ESSAYS, clean, hub, load_essay_files
 from detector.evaluate import interval, threshold
 from detector.model import MIN_WORDS, Detector, label, normalize
-from humanizer.rewrite import AT_ONCE, MAX_WORDS, REWRITES, TRAINED, humanize, write_batch
+from humanizer.rewrite import AT_ONCE, MAX_WORDS, REWRITES, TRAINED, humanize, slang, write_batch
 from plagiarism.models import DEVICE
 
 OUT = Path("data/humanizer")
@@ -104,12 +104,14 @@ def report(d, m, cut):
         low, high = interval(k, n)
         return f"| {name} | {k} of {n} | {k / n:.0%} | {low:.0%} to {high:.0%} |"
     limits, done = (m["t_ai"], m["t_human"]), d.result.notna()
+    added = [slang(a, b) * 10 for a, b in zip(d.text[done], d.result[done])]
     head = "| | Texts | Rate | 95% range |\n|---|---|---|---|\n"
     return "\n\n".join([
         "# Humanizer test report",
         f"{len(d)} AI essays the detector never trained on, {REWRITES} rewrites each. "
         "Texts with no acceptable rewrite are returned unchanged and count as they are.",
         "## Rewriting", head + row("At least one rewrite kept meaning and facts", done),
+        f"Slang words added per 1,000 words of rewrite: {sum(added) / max(1, len(added)):.1f}",
         "## Our detector (used to choose the rewrite)", head + "\n".join([
             row("Not called Likely AI, before", d.own_text < m["t_ai"]),
             row("Not called Likely AI, after", d.own_final < m["t_ai"]),

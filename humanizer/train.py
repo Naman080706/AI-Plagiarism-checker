@@ -3,9 +3,8 @@
 Each round the rewriter writes, our checks and our detector mark the rewrites, and it learns to prefer the good ones.
 The held-out detector is never used here.
 
-python -m humanizer.train data detector.parquet    texts for the detector and for the rewriter (sources.parquet)
-python -m humanizer.train run                      all rounds, then keeps the best in rewriter/
-python -m humanizer.train extend detector.parquet  adds the winning rewrites to the detector's training texts
+python -m humanizer.train data    texts to learn from (sources.parquet)
+python -m humanizer.train run     all rounds, then keeps the best in rewriter/
 
 SMALL=1 runs every step on a handful of texts, to find mistakes before the long run.
 """
@@ -20,16 +19,17 @@ from pathlib import Path
 import pandas as pd
 import torch
 
-from detector.data import ESSAYS, clean, load, load_essay_files
+from detector.data import ESSAYS, load, load_essay_files
 from detector.model import MIN_WORDS, Detector
-from humanizer.rewrite import AT_ONCE, HALF, MAX_WORDS, PROMPT, load_writer, passing, restore, stays, write_batch, writer
+from humanizer.rewrite import (AT_ONCE, HALF, MAX_WORDS, PROMPT, SLANG_COST, load_writer, passing, restore, slang, stays,
+                               write_batch, writer)
 
 SMALL = "SMALL" in os.environ
 OUT = Path("small-rounds" if SMALL else "rounds")
 KEPT = Path("small-rewriter" if SMALL else "rewriter")
 DETECTOR = Path("data/models/detector")
-ROUNDS, HOURS = (1, 1) if SMALL else (5, 6.5)  # a round that would end after HOURS is not started
-PER_KIND, CHECKED = (2, 1) if SMALL else (200, 40)  # essays and other texts to learn from per round; essays to compare rounds
+ROUNDS, HOURS = (1, 1) if SMALL else (5, 7)  # a round that would end after HOURS is not started
+PER_KIND, CHECKED = (2, 1) if SMALL else (140, 40)  # essays and other texts to learn from per round; essays to compare rounds
 CHAT = ["chatgpt", "gpt4", "llama-chat", "mistral-chat", "mpt-chat"]  # RAID's other models often ramble
 PROSE = ["abstracts", "books", "news", "wiki"]
 
@@ -56,7 +56,7 @@ def pick(s, r):
 
 
 def mark(text, rewrites, detector):
-    """One row per rewrite: did it keep facts and meaning, and what does the detector say?"""
+    """One row per rewrite: did it keep facts and meaning, what does the detector say, and how much slang is new?"""
     lines = paragraphs(text)
     fixed = [stays(t) for t in lines]
     new = ["\n\n".join(restore(lines, fixed, r) or []) for r in rewrites]
@@ -65,7 +65,9 @@ def mark(text, rewrites, detector):
     if SMALL:  # two texts may have no passing rewrite, and then nothing after this step would be tested
         rows["passed"] = rows.index % 2 == 0
     rows = rows[rows.rewrite.str.split().str.len() > 0].drop_duplicates("rewrite")
-    return rows.assign(score=[sum(p) / len(p) for p in detector.scores(list(rows.rewrite))], text="\n\n".join(lines))
+    text = "\n\n".join(lines)
+    return rows.assign(score=[sum(p) / len(p) for p in detector.scores(list(rows.rewrite))], text=text,
+                       slang=[slang(text, r) for r in rows.rewrite])
 
 
 def write_round(r, shard, shards):
@@ -85,13 +87,14 @@ def write_round(r, shard, shards):
 
 
 def marks(r):
-    return pd.concat(map(pd.read_parquet, sorted(OUT.glob(f"{r}-*.parquet"))), ignore_index=True)
+    m = pd.concat(map(pd.read_parquet, sorted(OUT.glob(f"{r}-*.parquet"))), ignore_index=True)
+    return m.assign(cost=m.score + SLANG_COST * m.slang)  # what the app minimizes when it chooses
 
 
 def pairs(m):
-    """(text, better, worse): more human against less human, and right against wrong."""
+    """(text, better, worse): more human without slang against less so, and right against wrong."""
     out = []
-    for _, g in m.sort_values("score").groupby("source"):
+    for _, g in m.sort_values("cost").groupby("source"):
         good, bad = list(g[g.passed].rewrite), list(g[~g.passed].rewrite)
         both = [(good[i], good[-1 - i]) for i in range(min(3, len(good) // 2))]
         both += [(good[0], bad[0])] if good and bad else []  # bad[0]: fools the detector best, but by getting it wrong
@@ -128,15 +131,16 @@ def summary(r):
     """How the rewriter does on the validation essays. A text without a passing rewrite counts with its worst score."""
     m, t_ai = marks(r), json.loads((DETECTOR / "metrics.json").read_text())["t_ai"]
     v = m[m.split == "val"]
-    won = v[v.passed].groupby("source").score.min()
-    final = won.reindex(v.source.unique()).fillna(v.groupby("source").score.max())
-    return {"round": r, "texts": len(final), "rewritten": len(won) / len(final), "passed": float(v.passed.mean()),
-            "not_called_ai": float((won < t_ai).sum() / len(final)), "score": float(final.mean())}
+    won = v[v.passed].sort_values("cost").groupby("source").head(1)
+    lost, n = v[~v.source.isin(won.source)].groupby("source").score.max(), v.source.nunique()
+    return {"round": r, "texts": n, "rewritten": len(won) / n, "passed": float(v.passed.mean()),
+            "not_called_ai": float((won.score < t_ai).sum() / n), "slang": float(won.slang.mean()),
+            "cost": float((won.cost.sum() + lost.sum()) / n)}
 
 
 def best(rounds):
-    """Most texts that keep their meaning and are not called AI, then the lowest detector score."""
-    return max(rounds, key=lambda s: (s["not_called_ai"], -s["score"]))["round"]
+    """The round that does best at what training asks for: human to the detector, no added slang."""
+    return min(rounds, key=lambda s: s["cost"])["round"]
 
 
 def call(*commands):
@@ -179,24 +183,12 @@ def run():
     print("Kept round", best(rounds), "" if best(rounds) else "(untrained: training did not help)", flush=True)
 
 
-def extend(path):
-    """Give the detector the rewrites the app would have returned."""
-    m = pd.concat([marks(r).assign(round=r) for r in range(len(json.loads((OUT / "rounds.json").read_text())))])
-    won = m[m.passed & (m.split == "train")].sort_values("score").groupby(["round", "source"]).head(1)
-    new = clean(won[["domain"]].assign(text=won.rewrite, label=1, model="our rewriter", attack="none", writer="", split="train"))
-    pd.concat([pd.read_parquet(path), new], ignore_index=True).to_parquet(path)
-    print(len(new), "rewrites added to the detector's training texts")
-
-
 if __name__ == "__main__":
     step, *args = sys.argv[1:]
     if step == "data":
         raw = load_essay_files().groupby(["split", "label", "writer"]).head(40) if SMALL else load()
-        clean(raw).to_parquet(args[0])
         sources(raw).to_parquet("sources.parquet")
     elif step == "run":
         run()
-    elif step == "extend":
-        extend(args[0])
     else:
         {"write": write_round, "dpo": dpo}[step](*map(int, args))

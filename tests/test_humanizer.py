@@ -56,6 +56,20 @@ def test_the_most_human_passing_rewrite_wins(monkeypatch):
     assert h.choose(text, ["Ada: banana.", ""], Detector()) == (None, 0)
 
 
+@pytest.mark.parametrize("original, rewrite, added", [
+    ("The kids left early.", "Kids left, yeah, and that\u2019s it so y\u2019all know.", 2),
+    ("It was a cool day.", "The day was cool.", 0),
+    ("Take hypertension seriously.", "There is no way you know hyperlinks and screwdrivers.", 0),
+])
+def test_only_slang_the_original_does_not_have_counts(original, rewrite, added):
+    assert h.slang(original, rewrite) == pytest.approx(100 * added / len(rewrite.split()))
+
+
+def test_added_slang_costs_more_than_the_detector_gains(fake_models):
+    clean, slangy = "Nobody in the quiet room wanted to speak.", "Nobody wanted to speak, yeah."
+    assert h.choose(BODY, [slangy, clean], Detector()) == (clean, 2)
+
+
 def test_pieces_cover_everything_within_the_limit():
     text = [f"Sentence {i} has exactly six words. " * n for i, n in enumerate((3, 40, 250, 1, 90, 10))]
     groups = h.pieces([t.strip() for t in text])
@@ -120,13 +134,19 @@ def test_pdf_comes_back_as_a_readable_pdf(fake_models):
 def test_training_pairs_prefer_human_and_correct_rewrites():
     m = pd.DataFrame([("A", 9.0, True, "best"), ("A", 11.0, True, "worst"), ("A", 10.0, True, "middle"),
                       ("A", 8.0, False, "wrong"), ("B", 9.0, False, "wrong"), ("C", 9.0, True, "only")],
-                     columns=["source", "score", "passed", "rewrite"]).assign(text="t")
+                     columns=["source", "cost", "passed", "rewrite"]).assign(text="t")
     assert train.pairs(m) == [("t", "best", "worst"), ("t", "best", "wrong")]
 
 
-def test_best_round_needs_texts_that_pass_both_checks():
-    rounds = [{"round": 0, "not_called_ai": 0.0, "score": 11.8}, {"round": 1, "not_called_ai": 0.4, "score": 9.0},
-              {"round": 2, "not_called_ai": 0.1, "score": 8.0}]
+def test_a_round_that_wins_with_slang_is_not_the_best(monkeypatch, tmp_path):
+    monkeypatch.setattr(train, "OUT", tmp_path)
+    monkeypatch.setattr(train, "DETECTOR", tmp_path)
+    (tmp_path / "metrics.json").write_text('{"t_ai": 10}')
+    for r, score, slang in ((0, 12.0, 0.0), (1, 6.0, 0.1), (2, -5.0, 3.0)):
+        pd.DataFrame([("A", score, slang, True), ("A", 1.0, 0.0, False), ("B", 12.0, 0.0, False)],
+                     columns=["source", "score", "slang", "passed"]).assign(split="val").to_parquet(tmp_path / f"{r}-0.parquet")
+    rounds = [train.summary(r) for r in range(3)]
+    assert [s["not_called_ai"] for s in rounds] == [0, 0.5, 0.5] and [s["cost"] for s in rounds] == [12, 9.5, 18.5]
     assert train.best(rounds) == 1 and train.best(rounds[:1]) == 0
 
 
@@ -164,7 +184,7 @@ def test_a_broken_run_goes_on_and_keeps_the_best_round(monkeypatch, tmp_path, fa
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(train, "ROUNDS", 2)
     monkeypatch.setattr(train.torch.cuda, "device_count", lambda: 1)
-    monkeypatch.setattr(train, "summary", lambda r: {"round": r, "not_called_ai": r / 10, "score": 1.0})
+    monkeypatch.setattr(train, "summary", lambda r: {"round": r, "cost": -r})
     (train.OUT / "1").mkdir(parents=True)  # round 0 is written and the first training is done
     for done in ("0-0.parquet", "1/adapter_config.json"):
         (train.OUT / done).touch()
