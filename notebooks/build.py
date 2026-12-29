@@ -62,19 +62,17 @@ SMALL_RUN = """%%bash
 # Every step on a handful of texts, so a mistake shows up in minutes and not after hours.
 set -e
 export HF_HOME=/tmp/hf TORCHDYNAMO_DISABLE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True SMALL=1
-python -m humanizer.train data small.parquet
+python -m humanizer.train data
 python -m humanizer.train run
-python -m humanizer.train extend small.parquet
 export CUDA_VISIBLE_DEVICES=0
-python -m detector.train deberta small.parquet models/small > small.log 2>&1 || { tail -n 40 small.log; exit 1; }
 python -m humanizer.evaluate write small-test small-rewriter
-python -m humanizer.evaluate measure small-test models/small > small.log 2>&1 || { tail -n 40 small.log; exit 1; }
-rm -r small* models/small
+python -m humanizer.evaluate measure small-test > small.log 2>&1 || { tail -n 40 small.log; exit 1; }
+rm -r small*
 echo "Every step works" """
 
 ROUNDS = """%%bash
 export HF_HOME=/tmp/hf TORCHDYNAMO_DISABLE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-python -m humanizer.train data detector.parquet || exit 1
+python -m humanizer.train data || exit 1
 python -m humanizer.train run 2>&1 | tee rewriter.log | grep --line-buffered -E "^round|^Kept|^Stopping|^\\{|Error|failed"
 [ ${PIPESTATUS[0]} -eq 0 ] || { tail -n 60 rewriter.log; exit 1; }
 cd rewriter && python -m zipfile -c ../rewriter.zip *"""
@@ -82,26 +80,16 @@ cd rewriter && python -m zipfile -c ../rewriter.zip *"""
 TEST = """%%bash
 # From here on a failure must not stop the notebook: the trained rewriter is already saved.
 export HF_HOME=/tmp/hf TORCHDYNAMO_DISABLE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-(python -m humanizer.train extend detector.parquet && CUDA_VISIBLE_DEVICES=0 python -m detector.train deberta detector.parquet models/deberta) > detector.log 2>&1 & a=$!
-(CUDA_VISIBLE_DEVICES=1 python -m humanizer.evaluate write test-old-detector rewriter && CUDA_VISIBLE_DEVICES=1 python -m humanizer.evaluate measure test-old-detector) > test.log 2>&1 & b=$!
-wait $a || { echo "RETRAINING THE DETECTOR FAILED"; tail -n 40 detector.log; }
-wait $b || { echo "TESTING THE REWRITER FAILED"; tail -n 40 test.log; }
-mkdir -p test-new-detector && cp test-old-detector/[0-9]*.json test-new-detector
-CUDA_VISIBLE_DEVICES=0 python -m humanizer.evaluate measure test-new-detector models/deberta > test-new.log 2>&1 || { echo "TESTING WITH THE NEW DETECTOR FAILED"; tail -n 40 test-new.log; }
+export CUDA_VISIBLE_DEVICES=0
+(python -m humanizer.evaluate write test rewriter && python -m humanizer.evaluate measure test) > test.log 2>&1 || { echo "TESTING THE REWRITER FAILED"; tail -n 40 test.log; }
 true"""
 
 SHOW_REWRITER = """import pandas as pd
 from IPython.display import Markdown, display
 display(Markdown("# Rounds, on validation essays"), pd.read_json("rewriter/rounds.json"))
-for title, file in [("New rewriter, detector as it was", "test-old-detector/report.md"),
-                    ("New rewriter, retrained detector", "test-new-detector/report.md"),
-                    ("Retrained detector on its own", "models/deberta/report.md")]:
-    display(Markdown(f"# {title}\\n\\n" + (Path(file).read_text() if Path(file).exists() else "**Not measured: this step failed.**")))
-if Path("models/deberta/report.md").exists():
-    shutil.make_archive("detector-model-v2", "zip", "models/deberta")
-for name in ("test-old-detector", "test-new-detector"):
-    shutil.make_archive(name, "zip", name)
-shutil.rmtree("models")"""
+report = Path("test/report.md")
+display(Markdown(report.read_text() if report.exists() else "**Not measured: this step failed.**"))
+shutil.make_archive("test", "zip", "test")"""
 
 
 def cell(kind, source):
@@ -122,7 +110,7 @@ def build():
     return {
         "train_detector.ipynb": notebook("Train and test the AI detector", "", SETUP, detector, [DATA, TRAIN, SHOW]),
         "train_rewriter.ipynb": notebook(
-            "Train the rewriter, then retrain the detector",
+            "Train and test the rewriter",
             "\nUnder **Add Input**, add the output of the notebook that trained the detector.",
             SETUP_REWRITER, detector + rewriter, [SMALL_RUN, ROUNDS, TEST, SHOW_REWRITER]),
     }

@@ -76,7 +76,7 @@ Otherwise the rewrites made earlier are measured again.
 
 ## Train the rewriter on Kaggle
 
-Do this after the detector. It takes up to about 11 of the 30 free GPU hours a week.
+Do this after the detector. It takes up to about 8 of the 30 free GPU hours a week.
 
 1. Choose **Create > New Notebook**, then **File > Import Notebook**, and upload `notebooks/train_rewriter.ipynb`.
 2. In the right-hand panel choose **Add Input > Your Work > Notebooks** and add the notebook that trained the detector.
@@ -85,15 +85,12 @@ Do this after the detector. It takes up to about 11 of the 30 free GPU hours a w
 4. Choose **Save Version > Save & Run All (Commit)**. You can close the tab while it runs. It first tries every step on a
    few texts, so most problems stop it within about 30 minutes.
    If it breaks off later, add this notebook's own output under **Add Input** and run it again: it goes on after the last
-   finished round.
+   finished round. After a change to the prompt or to how rewrites are scored, remove that input to start from scratch.
 5. When it finishes, open that version. The reports are at the bottom of the page.
-6. In its **Output** tab, download `rewriter.zip`, `detector-model-v2.zip`, `test-old-detector.zip` and
-   `test-new-detector.zip`.
+6. In its **Output** tab, download `rewriter.zip` and `test.zip`.
 7. Unzip `rewriter.zip` into `data/models/rewriter/`, so that `data/models/rewriter/adapter_config.json` exists, and
    restart the app. It then uses the trained rewriter. If that file is missing, training did not help.
    The trained rewriter writes in a casual tone, with a lot of slang. To go back, move that folder out of `data/models/`.
-8. Unzip `detector-model-v2.zip` over `data/models/detector/` only if its report is at least as good as the old one.
-   Keep a copy of the old folder.
 
 After any change in `detector/`, `plagiarism/` or `humanizer/`, run `python notebooks/build.py`, because the notebooks
 carry a copy of that code.
