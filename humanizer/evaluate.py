@@ -136,12 +136,12 @@ output{{position:sticky;top:0;display:block;background:#fff;padding:.75rem 0;fon
 label{{margin-right:1.5rem}}section{{border-bottom:1px solid #999;padding:0 0 1.5rem}}</style>
 <h1>Did the rewrite keep the meaning?</h1><p>Original on the left, rewrite on the right. Target: at least 95%.</p><output></output>
 {items}<script>
-const saved = JSON.parse(localStorage.review || "{{}}"), all = {len(d)};
+const page = location.pathname, saved = JSON.parse(localStorage[page] || "{{}}"), all = {len(d)};
 const show = () => {{ const v = Object.values(saved); document.querySelector("output").textContent =
   `${{v.length}} of ${{all}} reviewed, meaning kept in ${{v.filter(x => x === "yes").length}}`; }};
 for (const r of document.querySelectorAll("input")) {{
   r.checked = saved[r.name] === r.value;
-  r.onchange = () => {{ saved[r.name] = r.value; localStorage.review = JSON.stringify(saved); show(); }};
+  r.onchange = () => {{ saved[r.name] = r.value; localStorage[page] = JSON.stringify(saved); show(); }};
 }}
 show();</script></html>"""
 

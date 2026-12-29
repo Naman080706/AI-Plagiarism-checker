@@ -61,6 +61,9 @@ python -m humanizer.evaluate write     rewrites 100 AI essays (slow, can be stop
 python -m humanizer.evaluate measure   pass rates on both detectors, and the page for the review by hand
 ```
 
+After installing another rewriter, name a new folder in the last two commands, for example `write data/humanizer-v2`.
+Otherwise the rewrites made earlier are measured again.
+
 ## Train the detector on Kaggle
 
 1. Sign in at kaggle.com. In **Settings**, verify your phone number. Kaggle needs this for GPUs and internet access.
@@ -88,6 +91,7 @@ Do this after the detector. It takes up to about 11 of the 30 free GPU hours a w
    `test-new-detector.zip`.
 7. Unzip `rewriter.zip` into `data/models/rewriter/`, so that `data/models/rewriter/adapter_config.json` exists, and
    restart the app. It then uses the trained rewriter. If that file is missing, training did not help.
+   The trained rewriter writes in a casual tone, with a lot of slang. To go back, move that folder out of `data/models/`.
 8. Unzip `detector-model-v2.zip` over `data/models/detector/` only if its report is at least as good as the old one.
    Keep a copy of the old folder.
 
