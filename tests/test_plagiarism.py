@@ -33,6 +33,7 @@ def library(tmp_path, monkeypatch):
     monkeypatch.setattr(lib, "embed", fake_embed)
     monkeypatch.setattr(checker, "embed", fake_embed)
     monkeypatch.setattr(checker, "shared_rare", lambda a, b: 6.0)
+    monkeypatch.setattr(checker, "MIN_SAME", 4.1)  # suits these made-up scores, whatever the real one is
     monkeypatch.setattr(checker, "entailment", lambda a, b: [float("deluge" in x + y) for x, y in zip(a, b)])
     library = lib.Library(tmp_path)
     library.add("Flood report", SOURCE, link="https://example.org/flood", license="CC BY 4.0")
@@ -91,7 +92,7 @@ def test_exclusions_drop_quotes_and_references(library):
 def test_wikipedia_articles_lose_tables_marks_and_references(monkeypatch):
     text = "# Ash\nAsh fell. [ 18 ] It was grey.\n\n## Years\n| a | b |\n|---|---|\nMore ash.\n\n## References\n[1] x\n"
     monkeypatch.setattr(builder, "vital", set)
-    monkeypatch.setattr(builder, "key_articles", lambda n: [{"title": "Ash", "url": "u", "text": text}] if n == 0 else [])
+    monkeypatch.setattr(builder, "key_articles", lambda n: [{"title": "Ash", "url": "u", "text": text}] if n < 2 else [])
     assert list(builder.wikipedia()) == [
         ("Wikipedia: Ash", "u", "CC BY-SA 4.0", "Ash\nAsh fell.  It was grey.\n\nYears\nMore ash.\n")]
 

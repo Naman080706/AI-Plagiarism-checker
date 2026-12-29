@@ -42,9 +42,9 @@ Download the other models once (about 10 GB). After that the app works without i
 python -c "from humanizer.rewrite import *; judge(['a'], ['a']); meaning('A b.', ['A b.']); writer()"
 ```
 
-Make the built-in collection once: about 42,000 key Wikipedia articles and 100,000 pages of open textbooks. It downloads
-3.6 GB, takes about 90 minutes with a GPU, can be stopped and started again, and is kept in `%USERPROFILE%\.ai-checker\`
-(about 9 GB), outside this folder so OneDrive does not upload it:
+Make the built-in collection once: 48,700 key Wikipedia articles and 99,600 pages of open textbooks. It downloads them and
+prepares them for searching, which takes about two hours with a GPU. You can stop it and start it again. It takes 8 GB in
+`%USERPROFILE%\.ai-checker\`, outside this folder so OneDrive does not upload it:
 
 ```
 python -m plagiarism.collection

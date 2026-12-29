@@ -89,9 +89,10 @@ def key_articles(n):
 def wikipedia():
     vital()
     with ThreadPoolExecutor(8) as pool:
-        for rows in pool.map(key_articles, range(15)):
-            for row in rows:
-                yield f"Wikipedia: {row['title']}", row["url"], "CC BY-SA 4.0", MARKS.sub("", ENDING.split(row["text"])[0])
+        # The source has two versions of some articles. The last one in the files is kept.
+        articles = {row["title"]: row for rows in pool.map(key_articles, range(15)) for row in rows}
+    for title, row in articles.items():
+        yield f"Wikipedia: {title}", row["url"], "CC BY-SA 4.0", MARKS.sub("", ENDING.split(row["text"])[0])
 
 
 def textbooks():

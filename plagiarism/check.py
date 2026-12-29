@@ -12,9 +12,10 @@ NEAREST = 5          # library sentences compared with each sentence
 # A pair of sentences scores 2 * cosine + RARE * shared rare words + how far each implies the other (0 to 1)
 # + NEARBY for each other sentence, 3 at most, that resembles the same spot in the same source.
 # Cosine and meaning alone do not work: among millions of sentences every everyday sentence has a lookalike.
-RARE, NEARBY = 0.4, 0.2
+RARE, NEARBY = 0.4, 0.3
 SPOT = 1500          # characters
-MIN_SAME = 4.55      # set on the tuning half of plagiarism/evaluate.py and essays, for about 1.5% false matches
+MIN_SAME = 4.8       # set on the tuning half of plagiarism/evaluate.py and essays, for about 1.5% false matches
+                     # against the whole collection
 
 QUOTE = re.compile(r"“[^”]+”|\"[^\"\n]+\"")
 REFERENCES = re.compile(r"^\s*(?:references|bibliography|works cited|reference list)\s*:?\s*$", re.I | re.M)

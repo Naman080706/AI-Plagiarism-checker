@@ -103,11 +103,12 @@ def read_file(name, data):
 
 class Library:
     def __init__(self, folder, fixed=False):
-        """fixed: never added to, so its search index can stay on disk instead of in memory."""
+        """fixed: never added to. Its search index stays on disk, and SQLite skips file locks, which are slow."""
         self.lock = threading.RLock()
         self.vectors = Path(folder, "library.faiss")
         self.vectors.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(Path(folder, "library.db"), check_same_thread=False)
+        file = Path(folder, "library.db").resolve().as_uri() + ("?immutable=1" if fixed else "")
+        self.db = sqlite3.connect(file, uri=True, check_same_thread=False)
         self.db.executescript(SCHEMA)
         self.index = (faiss.read_index(str(self.vectors), faiss.IO_FLAG_MMAP_IFC if fixed else 0) if self.vectors.exists()
                       else faiss.IndexIDMap2(faiss.IndexFlatIP(DIM)))
