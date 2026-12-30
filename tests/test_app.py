@@ -94,15 +94,14 @@ def test_humanize_reports_progress_then_the_result(client, writer):
     assert lines[:-1] == [{"done": n, "pieces": 2} for n in range(3)]
     r = lines[-1]
     assert (r["changed"], r["before"]["label"], r["after"]["label"]) == (2, "Likely AI", "Likely human")
-    assert r["text"] == ROBOT.replace("robot", "person") and r["file"] is None
+    assert r["text"] == ROBOT.replace("robot", "person") and set(r["files"]) == {"docx", "pdf"}
     assert client.post("/humanize", json={"text": "too short"}).status_code == 422
 
 
-def test_humanize_a_file_returns_the_same_kind_of_file(client, writer):
+def test_humanize_a_file_returns_a_word_file_and_a_pdf(client, writer):
     r = client.post("/humanize/file", files={"file": ("essay.pdf", save_pdf(ROBOT.split("\n\n")))})
-    file = json.loads(r.text.splitlines()[-1])["file"]
-    assert file["name"] == "essay (rewritten).pdf"
-    assert "person walks" in lib.read_file(file["name"], base64.b64decode(file["data"]))
+    for kind, data in json.loads(r.text.splitlines()[-1])["files"].items():
+        assert "person walks" in lib.read_file(f"new.{kind}", base64.b64decode(data))
     assert client.post("/humanize/file", files={"file": ("a.docx", b"broken")}).status_code == 422
 
 

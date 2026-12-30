@@ -41,7 +41,11 @@
   .paper, .sheet, .verdict, .trust, .compare > div { background: var(--paper); border: var(--edge); }
   .paper { display: flex; flex-direction: column; }
   .bar { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: center; padding: .75rem 1rem; border-bottom: var(--edge); }
-  #opened { flex: 1 1 14rem; overflow-wrap: anywhere; }
+  .bar .soft { flex: 1 1 14rem; }
+  .file { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 1rem; align-items: center; padding: .75rem 1rem; border-bottom: var(--edge); }
+  .file[hidden] { display: none; }
+  .file b { grid-row: span 2; padding: .5rem .6rem; background: var(--ink); color: #fff; font-family: var(--loud); }
+  .file h2 { margin: 0; overflow-wrap: anywhere; }
   #count { font-weight: 700; font-variant-numeric: tabular-nums; }
   textarea { display: block; width: 100%; height: clamp(17rem, 58vh, 38rem); min-height: 10rem; padding: 1.25rem 1.5rem; border: 0; background: none;
     color: inherit; font: 1.0625rem/1.65 var(--reading); resize: vertical; }
@@ -109,6 +113,7 @@
   .blocks { display: flex; flex-wrap: wrap; gap: 6px; }
   .blocks i { width: 2rem; height: 2rem; border: var(--edge); background: var(--paper); }
   .blocks .done { background: var(--ink); }
+  .files { display: flex; flex-wrap: wrap; gap: 1rem; }
   .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
   .compare > div { padding: 1.25rem 1.5rem; }
   .compare p { font: 1.0625rem/1.65 var(--reading); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -150,9 +155,10 @@
       <div class="bar">
         <button id="pick">Open a file</button>
         <input type="file" id="open" accept=".pdf,.docx,.txt" hidden>
-        <span id="opened" class="soft">PDF, DOCX or TXT. You can also drop it anywhere on this page.</span>
+        <span class="soft">PDF, DOCX or TXT. You can also drop it anywhere on this page.</span>
         <output id="count" for="text">0 words</output>
       </div>
+      <div class="file" id="file" role="status" hidden><b id="kind"></b><h2 id="title"></h2><span id="about" class="soft"></span></div>
       <textarea id="text" maxlength="300000" aria-label="English text to check" placeholder="Paste an English text here."></textarea>
     </section>
     <div class="side">
@@ -211,6 +217,7 @@ async function run(button, error, work) {
 
 function given() {
   const text = $("text").value;
+  if (text.length > $("text").maxLength) throw Error("This text is too long. The limit is 300,000 characters, about 50,000 words.");
   if (text.trim()) return text;
   $("text").focus();
   throw Error("Paste some text or open a file first.");
@@ -342,7 +349,8 @@ async function rewrite(path, options, progress) {
 }
 
 $("rewrite").onclick = () => run($("rewrite"), $("error"), async () => {
-  const text = given();
+  const text = given(), file = opened;  // both may change while this runs
+  const name = ($("title").textContent.replace(/\.\w+$/, "") || "Text") + " (rewritten)";
   const progress = p => {
     const said = `${p.done} of ${p.pieces} parts done`;
     show(said, verdict("voice", "Rewriting", [el("div", {className: "blocks"}, ...Array.from({length: p.pieces}, (_, i) =>
@@ -351,8 +359,8 @@ $("rewrite").onclick = () => run($("rewrite"), $("error"), async () => {
     if (!p.done) $("result").scrollIntoView();
   };
   const form = new FormData();
-  if (opened) form.append("file", opened.file);
-  const r = opened ? await rewrite("/humanize/file", {method: "POST", body: form}, progress)
+  if (file) form.append("file", file);
+  const r = file ? await rewrite("/humanize/file", {method: "POST", body: form}, progress)
     : await rewrite("/humanize", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})}, progress);
   const title = r.changed ? "Rewritten" : "Not changed", notes = [], parts = [];
   if (r.changed < r.pieces) notes.push(el("p", {}, `${r.pieces - r.changed} of ${r.pieces} parts stayed as they were, because no rewrite ` +
@@ -360,11 +368,11 @@ $("rewrite").onclick = () => run($("rewrite"), $("error"), async () => {
   if (r.changed) {
     notes.push(el("p", {}, `Our own detector says ${r.before.label} before and ${r.after.label} now. Other detectors may still flag it. ` +
       "Read it before you use it."));
-    if (r.file) {
-      const bytes = Uint8Array.from(atob(r.file.data), c => c.charCodeAt(0));
-      if (/pdf$/i.test(r.file.name)) notes.push(el("p", {}, "The new PDF has the text and headings. Pictures, tables and the original layout are not carried over."));
-      notes.push(el("a", {className: "download", download: r.file.name, href: URL.createObjectURL(new Blob([bytes]))}, `Download ${r.file.name}`));
-    }
+    notes.push(el("p", {}, file && /docx$/i.test(file.name)
+      ? "The Word file keeps your headings, tables and pictures. The PDF has the text and headings only."
+      : "Both files have the text and headings, in a plain layout."));
+    notes.push(el("div", {className: "files"}, ...[["docx", "Download Word"], ["pdf", "Download PDF"]].map(([kind, label]) => el("a", {className: "download",
+      download: `${name}.${kind}`, href: URL.createObjectURL(new Blob([Uint8Array.from(atob(r.files[kind]), c => c.charCodeAt(0))]))}, label))));
     const copy = el("button", {onclick: async () => {
       await navigator.clipboard.writeText(r.text).then(() => { copy.textContent = "Copied"; }, () => { copy.textContent = "Copying was blocked"; });
       setTimeout(() => { copy.textContent = "Copy the rewrite"; }, 2000);
@@ -381,8 +389,11 @@ const openFile = file => run($("pick"), $("error"), async () => {
   form.append("file", file);
   $("text").value = (await call("/text", {method: "POST", body: form})).text;
   $("text").oninput();
-  opened = {file};
-  $("opened").textContent = `${file.name} is open. Rewriting it gives you a finished ${file.name.split(".").pop().toUpperCase()} file to download.`;
+  opened = file;
+  $("title").textContent = file.name;
+  $("kind").textContent = file.name.split(".").pop().toUpperCase();
+  $("about").textContent = "Open and ready to check.";
+  $("file").hidden = false;
 });
 
 $("pick").onclick = () => $("open").click();
@@ -404,8 +415,12 @@ document.ondrop = e => {
 };
 
 $("text").oninput = () => {
-  if (opened) $("opened").textContent = "You changed the text, so a rewrite will use what is in the box and give no file.";
+  if (opened) $("about").textContent = "You changed the text, so a rewrite uses what is in the box, without tables and pictures.";
   opened = null;
+  if (!$("text").value.trim()) {
+    $("title").textContent = "";
+    $("file").hidden = true;
+  }
   const n = ($("text").value.match(/\S+/g) || []).length;
   $("count").textContent = `${n.toLocaleString("en")} ${n === 1 ? "word" : "words"}`;
 };

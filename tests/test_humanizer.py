@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from humanizer import rewrite as h  # noqa: E402
 from humanizer import train  # noqa: E402
-from humanizer.document import open_document, save_pdf  # noqa: E402
+from humanizer.document import new_docx, open_document, save_pdf  # noqa: E402
 from tests.test_plagiarism import fake_embed  # noqa: E402
 
 TEXT = 'In 2019, about 4.5% of Lagos moved (Okoro, 2020). The mayor, Ada Obi, said "we were not ready". It rained.'
@@ -132,12 +132,18 @@ def test_word_file_keeps_everything_but_the_words(fake_models):
     assert result.tables[0].cell(0, 0).text == "quiet cell"
 
 
-def test_pdf_comes_back_as_a_readable_pdf(fake_models):
+def test_pdf_comes_back_as_a_readable_word_file_and_pdf(fake_models):
     text = ["A quiet Title", " ".join([BODY] * 12), "Ōmiwa & <b>sons</b> kept the quiet shop open for many years."]
     paragraphs, locked, save = open_document("essay.pdf", save_pdf(text))
     assert paragraphs == text
-    again, _, _ = open_document("x.pdf", save(list(h.humanize(paragraphs, Detector(), locked))[-1][3]))
-    assert again == [text[0], *(t.replace("quiet", "silent") for t in text[1:])]
+    new = list(h.humanize(paragraphs, Detector(), locked))[-1][3]
+    for name, data in (("x.docx", save(new)), ("x.pdf", save_pdf(new))):
+        assert open_document(name, data)[0] == [text[0], *(t.replace("quiet", "silent") for t in text[1:])]
+
+
+def test_control_characters_do_not_spoil_the_word_file():
+    paragraphs = docx.Document(io.BytesIO(new_docx(["A\x00 Title", "It\x01 rained."]))).paragraphs
+    assert [(p.text, p.style.name) for p in paragraphs] == [("A Title", "Heading 2"), ("It rained.", "Normal")]
 
 
 def test_training_pairs_prefer_human_and_correct_rewrites():

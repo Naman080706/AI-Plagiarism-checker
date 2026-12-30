@@ -1,4 +1,4 @@
-"""Open a document as paragraphs, and save it again with new ones. Same kind of file out as in."""
+"""Open a document as paragraphs, and save new paragraphs as a Word file or a PDF."""
 import io
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -20,16 +20,14 @@ PLAIN_RUN = {qn(f"w:{t}") for t in ("rPr", "t", "lastRenderedPageBreak")}
 
 
 def open_document(name, data):
-    """(paragraphs, numbers of the ones that must not change, function that turns new paragraphs into a file)."""
+    """(paragraphs, numbers of the ones that must not change, function that turns new paragraphs into a Word file)."""
     text = read_file(name, data)  # also refuses files that cannot be read
     if Path(name).suffix.lower() == ".docx":
         document = docx.Document(io.BytesIO(data))
         paragraphs = [p for p in document.paragraphs if p.text.strip()]
         locked = {i for i, p in enumerate(paragraphs) if not is_plain(p)}
         return [p.text for p in paragraphs], locked, lambda new: save_docx(document, paragraphs, locked, new)
-    paragraphs = [p for p in text.split("\n") if p.strip()]
-    save = save_pdf if Path(name).suffix.lower() == ".pdf" else lambda new: "\n\n".join(new).encode()
-    return paragraphs, set(), save
+    return [p for p in text.split("\n") if p.strip()], set(), new_docx
 
 
 def is_plain(paragraph):
@@ -51,6 +49,20 @@ def save_docx(document, paragraphs, locked, new):
     return out.getvalue()
 
 
+def is_heading(text):
+    return not END.search(text) and len(text.split()) <= 15
+
+
+def new_docx(new):
+    """A new, simply laid out Word file, for texts that did not come from one."""
+    document = docx.Document()
+    for t in new:  # text taken from a PDF can hold control characters, which Word files must not have
+        document.add_paragraph("".join(filter(str.isprintable, t)), "Heading 2" if is_heading(t) else None)
+    out = io.BytesIO()
+    document.save(out)
+    return out.getvalue()
+
+
 def save_pdf(new):
     """A new, simply laid out PDF. The layout, pictures and tables of the original are not carried over."""
     regular, bold = "Times-Roman", "Times-Bold"
@@ -62,5 +74,5 @@ def save_pdf(new):
     heading = ParagraphStyle("heading", body, fontName=bold, fontSize=13, spaceBefore=8, keepWithNext=1)
     out = io.BytesIO()
     SimpleDocTemplate(out, pagesize=A4, leftMargin=72, rightMargin=72, topMargin=72, bottomMargin=72).build(
-        [Paragraph(escape(t), body if END.search(t) or len(t.split()) > 15 else heading) for t in new])
+        [Paragraph(escape(t), heading if is_heading(t) else body) for t in new])
     return out.getvalue()

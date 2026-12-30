@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 from starlette.middleware.trustedhost import TrustedHostMiddleware  # noqa: E402
 
 from detector.model import MIN_WORDS, Detector, label, windows  # noqa: E402
-from humanizer.document import open_document  # noqa: E402
+from humanizer.document import new_docx, open_document, save_pdf  # noqa: E402
 from humanizer.rewrite import humanize  # noqa: E402
 from plagiarism.check import check  # noqa: E402
 from plagiarism.library import Library, collection, read_file  # noqa: E402
@@ -173,8 +173,8 @@ def plagiarism(request: PlagiarismRequest):
     return answer(lambda: check(state["library"], request.text, request.exclude, state["built_in"]))
 
 
-def rewriting(paragraphs, locked=(), save=None, name=None):
-    """Streams one JSON line per piece, because a long document takes minutes, then one with the result."""
+def rewriting(paragraphs, locked=(), word=new_docx):
+    """Streams one JSON line per piece, because a long document takes minutes, then one with the result and its files."""
     detector, m = need_detector()
     if sum(len(p.split()) for p in paragraphs) < MIN_WORDS:
         raise HTTPException(422, f"Rewriting needs at least {MIN_WORDS} words.")
@@ -187,9 +187,9 @@ def rewriting(paragraphs, locked=(), save=None, name=None):
         scores = yield from waiting(lambda: detector.scores([" ".join(paragraphs), " ".join(new)]))
         scores = [sum(p) / len(p) for p in scores]
         before, after = ({"label": label(s, m["t_ai"], m["t_human"]), "score": s} for s in scores)
-        file = save and {"name": name, "data": base64.b64encode(save(new)).decode()}
+        files = {kind: base64.b64encode(save(new)).decode() for kind, save in (("docx", word), ("pdf", save_pdf))}
         yield json.dumps({"text": "\n\n".join(new), "pieces": pieces, "changed": changed, "before": before,
-                          "after": after, "file": file}) + "\n"
+                          "after": after, "files": files}) + "\n"
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
@@ -200,9 +200,8 @@ def humanize_text(request: TextRequest):
 
 @app.post("/humanize/file")
 def humanize_file(file: Annotated[UploadFile, File()]):
-    """The same, for a PDF, DOCX or TXT file. The last line holds the finished file."""
-    path = Path(file.filename)
+    """The same, for a PDF, DOCX or TXT file. From a DOCX file, the Word file keeps everything but the body text."""
     try:
-        return rewriting(*open_document(file.filename, read_upload(file)), f"{path.stem} (rewritten){path.suffix}")
+        return rewriting(*open_document(file.filename, read_upload(file)))
     except ValueError as e:
         raise HTTPException(422, str(e)) from e

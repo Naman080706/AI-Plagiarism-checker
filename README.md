@@ -16,11 +16,15 @@ Then open http://localhost:8000. Rewriting needs an NVIDIA GPU with 6 GB of memo
 The plagiarism check compares a text with a built-in collection on this computer (see "Set up") and with any sources you
 add on the page, which are kept in `data/library.db` and `data/library.faiss`. It does not check ordinary websites.
 
-Paste a text or open a PDF, DOCX or TXT file, then choose a check. Rewriting an opened file gives you a file back:
+Paste a text or open a PDF, DOCX or TXT file, then choose a check. You can download every rewrite as Word and as PDF:
 
-- **Word:** the same document with new body text. Headings, tables, pictures and the reference list stay as they are.
-- **PDF:** a new, plainly laid out PDF with the text and headings. Pictures, tables and the layout are lost, so open the
-  Word version if you have it.
+- **Word, from an opened Word file:** the same document with new body text. Headings, tables, pictures and the reference
+  list stay as they are.
+- **Everything else:** a new, plainly laid out file with the text and headings. Pictures, tables and the layout are lost,
+  so open the Word version if you have it.
+
+A text can have up to 300,000 characters, about 50,000 words, and a file up to 50 MB. The AI check and rewriting need at
+least 100 words.
 
 ### For a few other people
 
