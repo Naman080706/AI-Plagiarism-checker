@@ -1,6 +1,7 @@
 import base64
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ class FakeDetector:
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def folder(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DATA", tmp_path)
     monkeypatch.setattr(main, "Detector", FakeDetector)
     monkeypatch.setattr(main, "collection", list)
@@ -35,6 +36,11 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(checker, "entailment", lambda a, b: [0.0] * len(a))
     (tmp_path / "models" / "detector").mkdir(parents=True)
     (tmp_path / "models" / "detector" / "metrics.json").write_text(json.dumps({"t_ai": 5, "t_human": -5}))
+    return tmp_path
+
+
+@pytest.fixture
+def client(folder):
     with TestClient(main.app, base_url="http://localhost") as c:
         yield c
 
@@ -104,6 +110,32 @@ def test_text_of_a_file(client):
     r = client.post("/text", files={"file": ("essay.pdf", save_pdf([SOURCE]))})
     assert r.json() == {"text": SOURCE}
     assert client.post("/text", files={"file": ("old.doc", b"x")}).status_code == 422
+
+
+def test_with_an_access_code_nothing_opens_without_it_and_nothing_is_stored(folder, monkeypatch):
+    own = lib.Library(folder)
+    own.add("mine", SOURCE)
+    own.db.close()
+    monkeypatch.setattr(main, "CODE", "s3cret")
+    with TestClient(main.app, base_url="http://localhost") as visitor:
+        for path in ("/", "/library", "/metrics"):
+            assert visitor.get(path).status_code == visitor.get(path, auth=("x", "wrong")).status_code == 401
+        assert visitor.post("/detect", json={"text": "robot"}).headers["www-authenticate"] == "Basic"
+        visitor.auth = ("anyone", "s3cret")
+        assert visitor.get("/").status_code == 200
+        assert visitor.get("/library").json()["documents"] is None
+        assert visitor.post("/library", files={"file": ("a.txt", SOURCE.encode())}).status_code == 403
+        assert visitor.post("/plagiarism", json={"text": SOURCE}).json()["percent"] == 0
+    assert lib.Library(folder).size == 1
+
+
+def test_slow_answers_keep_the_connection_busy(client, writer, monkeypatch):
+    monkeypatch.setattr(main, "PULSE", 0.01)
+    monkeypatch.setattr(FakeDetector, "scores", lambda self, texts: time.sleep(0.1) or [[9.0]] * len(texts))
+    r = client.post("/detect", json={"text": "robot " * 100})
+    assert r.text.startswith("  ") and r.json()["label"] == "Likely AI"
+    lines = client.post("/humanize", json={"text": ROBOT}).text.splitlines()
+    assert lines[-1].startswith("  ") and json.loads(lines[-1])["changed"] == 2
 
 
 def test_page_and_foreign_hosts(client):

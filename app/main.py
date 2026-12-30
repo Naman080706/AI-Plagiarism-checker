@@ -1,20 +1,26 @@
 """Web page and API. Everything runs on this computer.
 
 python -m uvicorn app.main:app
+
+With ACCESS_CODE set it can be opened to a few people elsewhere: they need the code, and nothing they send is stored.
 """
 import base64
 import json
 import os
 import re
+import secrets
 import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 os.environ["HF_HUB_OFFLINE"] = "1"  # before any model code loads: the running app makes no outside calls
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile  # noqa: E402
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, StreamingResponse  # noqa: E402
+from fastapi.security import HTTPBasic, HTTPBasicCredentials  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 from starlette.middleware.trustedhost import TrustedHostMiddleware  # noqa: E402
 
@@ -26,6 +32,8 @@ from plagiarism.library import Library, collection, read_file  # noqa: E402
 
 DATA = Path("data")
 MAX_FILE = 50_000_000  # bytes
+CODE = os.environ.get("ACCESS_CODE")
+PULSE = 20  # seconds
 
 busy = threading.Lock()  # the tokenizers fail when two requests use them at once
 state = {}
@@ -37,14 +45,21 @@ async def start(app):
     if (model / "metrics.json").exists():
         state["metrics"] = json.loads((model / "metrics.json").read_text())
         state["detector"] = Detector(model)
-    state["library"], state["built_in"] = Library(DATA), collection()
-    yield
-    for library in (state["library"], *state["built_in"]):
-        library.db.close()
+    with TemporaryDirectory() as empty:  # visitors must not see or search the owner's own sources
+        state["library"], state["built_in"] = Library(empty if CODE else DATA), collection()
+        yield
+        for library in (state["library"], *state["built_in"]):
+            library.db.close()
     state.clear()
 
 
-app = FastAPI(title="AI and plagiarism checker", lifespan=start)
+def guard(given: Annotated[HTTPBasicCredentials | None, Depends(HTTPBasic(auto_error=False))]):
+    """The browser asks for the code itself. Any user name will do."""
+    if CODE and not (given and secrets.compare_digest(given.password.encode(), CODE.encode())):
+        raise HTTPException(401, "The access code is missing or wrong.", {"WWW-Authenticate": "Basic"})
+
+
+app = FastAPI(title="AI and plagiarism checker", lifespan=start, dependencies=[Depends(guard)])
 # Stops other websites from reading the library through a domain that points at this computer.
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
@@ -73,6 +88,26 @@ def read_upload(file):
     return data
 
 
+def alone(work):
+    with busy:
+        return work()
+
+
+def waiting(work):
+    """Do the work when no other is running. Sends spaces meanwhile: proxies close connections that stay silent."""
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(alone, work)
+        while not wait([job], PULSE).done:
+            yield " "
+    return job.result()
+
+
+def answer(work):
+    def body():
+        yield json.dumps((yield from waiting(work)))
+    return StreamingResponse(body(), media_type="application/json")
+
+
 @app.get("/")
 def page():
     return FileResponse(Path(__file__).with_name("index.html"))
@@ -91,13 +126,15 @@ def detect(request: TextRequest):
     if len(request.text.split()) < MIN_WORDS:
         return {"label": "Can't tell", "score": None, "parts": [], **limits,
                 "reason": f"Texts under {MIN_WORDS} words are too short to judge."}
-    with busy:
+
+    def work():
         scores = detector.scores([request.text])[0]
-    # shortcut: parts are 350 words, so a shorter text is one part. Score smaller pieces if that is too coarse.
-    parts = [{"start": a, "end": b, "score": s, "label": label(s, **limits)}
-             for (a, b), s in zip(windows(request.text), scores)]
-    score = sum(scores) / len(scores)
-    return {"label": label(score, **limits), "score": score, "parts": parts, **limits, "reason": None}
+        # shortcut: parts are 350 words, so a shorter text is one part. Score smaller pieces if that is too coarse.
+        parts = [{"start": a, "end": b, "score": s, "label": label(s, **limits)}
+                 for (a, b), s in zip(windows(request.text), scores)]
+        score = sum(scores) / len(scores)
+        return {"label": label(score, **limits), "score": score, "parts": parts, **limits, "reason": None}
+    return answer(work)
 
 
 @app.post("/text")
@@ -111,12 +148,15 @@ def text_of_file(file: Annotated[UploadFile, File()]):
 
 @app.get("/library")
 def documents():
-    return {"built_in": sum(part.size for part in state["built_in"]), "documents": state["library"].documents()}
+    return {"built_in": sum(part.size for part in state["built_in"]),
+            "documents": None if CODE else state["library"].documents()}
 
 
 @app.post("/library")
 def add_document(file: Annotated[UploadFile, File()], title: Annotated[str, Form(max_length=300)] = "",
                  link: Annotated[str, Form(max_length=2000)] = "", license: Annotated[str, Form(max_length=300)] = ""):
+    if CODE:
+        raise HTTPException(403, "Sources cannot be added here, because nothing is stored.")
     if link and not re.match(r"https?://", link):
         raise HTTPException(422, "The link must start with http:// or https://")
     data = read_upload(file)
@@ -130,8 +170,7 @@ def add_document(file: Annotated[UploadFile, File()], title: Annotated[str, Form
 
 @app.post("/plagiarism")
 def plagiarism(request: PlagiarismRequest):
-    with busy:
-        return check(state["library"], request.text, request.exclude, state["built_in"])
+    return answer(lambda: check(state["library"], request.text, request.exclude, state["built_in"]))
 
 
 def rewriting(paragraphs, locked=(), save=None, name=None):
@@ -142,15 +181,11 @@ def rewriting(paragraphs, locked=(), save=None, name=None):
 
     def lines():
         steps = humanize(paragraphs, detector, locked)
-        while True:
-            with busy:  # let other checks in between pieces
-                step = next(steps, None)
-            if step is None:
-                break
+        while step := (yield from waiting(lambda: next(steps, None))):  # lets other checks in between pieces
             done, pieces, changed, new = step
             yield json.dumps({"done": done, "pieces": pieces}) + "\n"
-        with busy:
-            scores = [sum(p) / len(p) for p in detector.scores([" ".join(paragraphs), " ".join(new)])]
+        scores = yield from waiting(lambda: detector.scores([" ".join(paragraphs), " ".join(new)]))
+        scores = [sum(p) / len(p) for p in scores]
         before, after = ({"label": label(s, m["t_ai"], m["t_human"]), "score": s} for s in scores)
         file = save and {"name": name, "data": base64.b64encode(save(new)).decode()}
         yield json.dumps({"text": "\n\n".join(new), "pieces": pieces, "changed": changed, "before": before,

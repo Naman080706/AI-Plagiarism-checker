@@ -143,7 +143,7 @@
 <main>
   <header>
     <h1>Writing check</h1>
-    <p>Nothing you paste leaves this computer.</p>
+    <p>The texts you check are not stored.</p>
   </header>
   <div class="desk">
     <section class="paper" id="paper" aria-label="Your text">
@@ -161,7 +161,7 @@
       <label class="option"><input type="checkbox" id="exclude"> Leave out quotations and the reference list</label>
       <button class="key" id="rewrite" style="--pen: var(--voice)"><b>Rewrite in a human voice</b> Takes a minute or two for each part.</button>
       <p id="error" role="alert"></p>
-      <details class="library">
+      <details class="library" id="own">
         <summary>Add your own sources</summary>
         <p>Optional. Texts are then also compared with these files.</p>
         <ul id="documents"></ul>
@@ -192,8 +192,8 @@ function el(tag, props = {}, ...children) {  // text only, so nothing pasted or 
 async function call(path, options) {
   let r;
   try { r = await fetch(path, options); } catch { throw Error("The app is not running. Start it again, then retry."); }
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw Error(typeof body.detail === "string" ? body.detail : `The request failed (${r.status}).`);
+  const body = await r.json().catch(() => null);  // a check that breaks off halfway has no body either
+  if (!r.ok || !body) throw Error(typeof body?.detail === "string" ? body.detail : `The request failed (${r.status}).`);
   return body;
 }
 
@@ -412,7 +412,11 @@ $("text").oninput = () => {
 
 let compared = "";  // what a plagiarism check compares with, in words
 async function showLibrary() {
-  const {built_in, documents} = await call("/library");
+  let {built_in, documents} = await call("/library");
+  if (!documents) {  // opened to others with an access code
+    $("own").hidden = true;
+    documents = [];
+  }
   const own = documents.length && `${documents.length} of your own ${documents.length === 1 ? "source" : "sources"}`;
   const all = [built_in && `${built_in.toLocaleString("en")} Wikipedia articles and textbook pages`, own].filter(Boolean).join(", and ");
   compared = all ? `Compared with ${all}.` : "There was nothing to compare with: add your own sources first.";
