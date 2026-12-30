@@ -22,6 +22,20 @@ Paste a text or open a PDF, DOCX or TXT file, then choose a check. Rewriting an 
 - **PDF:** a new, plainly laid out PDF with the text and headings. Pictures, tables and the layout are lost, so open the
   Word version if you have it.
 
+### For a few other people
+
+Set `ACCESS_CODE` before you start the app, in the same Command Prompt:
+
+```
+set ACCESS_CODE=a-long-code-of-your-own
+```
+
+The browser then asks every visitor for a user name (anything) and a password (the code). Texts and files are not stored,
+sources cannot be added, and your own sources are neither shown nor searched. Checks and rewrites run one at a time.
+
+The app still answers only to this computer. To let others in, it needs a tunnel or proxy that adds HTTPS, without which
+the code can be read on the way, and that sends the host name `localhost`.
+
 ## Set up
 
 ```
