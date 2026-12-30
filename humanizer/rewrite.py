@@ -27,6 +27,9 @@ MAX_CONTRADICTION = 0.7  # worst sentence: does the other text contradict it?
 # Detector points for one added slang word per 100 words. One in a 200-word text costs as much as the whole "Can't tell"
 # range. On earlier training rewrites, lower values still preferred slang to win detector points.
 SLANG_COST = 10
+# Share of 5-word runs that also stand in the original. One of 1,600 rewrites by earlier writers was above it, but 200 of
+# 800 by a writer that had learned to copy, most of those almost word for word.
+MAX_COPIED = 0.5
 
 # Kaggle's T4 has no bfloat16 of its own and is slow at imitating it.
 HALF = torch.bfloat16 if DEVICE == "cpu" or torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
@@ -111,6 +114,14 @@ def slang(original, rewrite):
     """Slang words per 100 words of the rewrite that the original does not have."""
     a, b = (Counter(w.lower() for w in SLANG.findall(t.translate(STRAIGHT))) for t in (original, rewrite))
     return 100 * (b - a).total() / max(1, len(rewrite.split()))
+
+
+def copied(original, rewrite):
+    """Share of the rewrite's 5-word runs that the original has too, outside quotations, which must stay the same."""
+    a, b = ([w for w, _, _ in words(QUOTE.sub(" ", t.translate(STRAIGHT)))] for t in (original, rewrite))
+    a, b = ([tuple(t[i:i + 5]) for i in range(len(t) - 4)] for t in (a, b))
+    known = set(a)
+    return sum(run in known for run in b) / max(1, len(b))
 
 
 def load_writer(device=DEVICE):
@@ -204,9 +215,12 @@ def stays(text):
 
 
 def restore(texts, fixed, rewrite):
-    """The rewrite with fixed paragraphs put back, or None when its paragraphs do not line up."""
+    """The rewrite with fixed paragraphs put back, or None when its paragraphs do not line up or are mostly copied."""
     new = [line.strip() for line in rewrite.split("\n") if line.strip()]
-    return [t if f else n for t, f, n in zip(texts, fixed, new)] if len(new) == len(texts) else None
+    if len(new) != len(texts):
+        return None
+    before, after = ("\n".join(p for p, f in zip(t, fixed) if not f) for t in (texts, new))
+    return None if copied(before, after) > MAX_COPIED else [t if f else n for t, f, n in zip(texts, fixed, new)]
 
 
 def humanize(paragraphs, detector, locked=(), rewrites=None):

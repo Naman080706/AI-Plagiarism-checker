@@ -104,6 +104,15 @@ def test_misaligned_rewrites_are_dropped(fake_models, monkeypatch):
     assert list(h.humanize([BODY, BODY], Detector()))[-1][2:] == (0, [BODY, BODY])
 
 
+def test_mostly_copied_rewrites_are_dropped():
+    new = "Nobody in the silent room felt like saying a word."
+    assert h.restore([BODY], [False], BODY.replace("speak", "talk")) is None
+    assert h.restore([BODY], [False], new) == [new]
+    assert h.restore([TEXT, BODY], [True, False], f"{TEXT}\n\n{new}") == [TEXT, new]  # paragraphs that must stay do not count
+    quote = '"we were not ready for so much rain at once"'
+    assert h.copied(f"Ada said {quote}.", f"According to Ada, {quote}.") == 0
+
+
 def test_word_file_keeps_everything_but_the_words(fake_models):
     source = docx.Document()
     source.add_heading("A quiet Title", 1)

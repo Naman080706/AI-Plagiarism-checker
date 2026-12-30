@@ -80,7 +80,7 @@ def writer(monkeypatch):
     monkeypatch.setattr(rewrite, "meaning", lambda a, new: [[(1.0, 0.0)]] * len(new))
 
 
-ROBOT = "\n\n".join(["The robot walks to the shop every day and buys bread."] * 70)
+ROBOT = "\n\n".join(["The robot walks to the shop while another robot buys the bread."] * 70)
 
 
 def test_humanize_reports_progress_then_the_result(client, writer):
