@@ -82,6 +82,18 @@ python -m humanizer.evaluate measure   pass rates on both detectors, and the pag
 After installing another rewriter, name a new folder in the last two commands, for example `write data/humanizer-v2`.
 Otherwise the rewrites made earlier are measured again.
 
+Two trained rewriters on the same 40 AI essays, which neither was trained on or chosen with (December 2026):
+
+| | In use | Trained to avoid slang |
+|---|---|---|
+| Essays with a rewrite that passed the checks | 30 of 40 | 30 of 40 |
+| Not called AI by Fast-DetectGPT, which was never used to choose (23 of 40 before) | 36 of 40 | 35 of 40 |
+| Not called Likely AI by this app's own detector (0 of 40 before) | 2 of 40 | 0 of 40 |
+| Slang words added per 1,000 words | 5.4 | 0.1 |
+
+So this app still calls almost every rewrite Likely AI. How often the meaning is kept has not been measured yet: that
+needs a person to go through `review.html`, so read a rewrite before you use it.
+
 ## Train the detector on Kaggle
 
 1. Sign in at kaggle.com. In **Settings**, verify your phone number. Kaggle needs this for GPUs and internet access.
@@ -108,7 +120,7 @@ Do this after the detector. It takes up to about 8 of the 30 free GPU hours a we
 6. In its **Output** tab, download `rewriter.zip` and `test.zip`.
 7. Unzip `rewriter.zip` into `data/models/rewriter/`, so that `data/models/rewriter/adapter_config.json` exists, and
    restart the app. It then uses the trained rewriter. If that file is missing, training did not help.
-   The trained rewriter writes in a casual tone, with a lot of slang. To go back, move that folder out of `data/models/`.
+   To go back, move that folder out of `data/models/`.
 
 After any change in `detector/`, `plagiarism/` or `humanizer/`, run `python notebooks/build.py`, because the notebooks
 carry a copy of that code.
